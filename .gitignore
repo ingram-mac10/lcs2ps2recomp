@@ -1,0 +1,61 @@
+# --- Game files: NEVER commit. Everyone brings their own disc. ---
+*.[iI][sS][oO]
+*.[bB][iI][nN]
+*.[cC][uU][eE]
+*.[cC][hH][dD]
+*.[cC][sS][oO]
+*.[mM][dD][fF]
+*.[nN][rR][gG]
+[sS][lL][uUeE][sS][_-][0-9]*
+[sS][cC][uUeE][sS][_-][0-9]*
+[sS][yY][sS][tT][eE][mM].[cC][nN][fF]
+*.[eE][lL][fF]
+*.[iI][rR][xX]
+
+# --- Extracted assets ---
+*.[iI][mM][gG]
+*.[lL][vV][zZ]
+*.[dD][tT][zZ]
+*.[pP][sS][sS]
+*.[vV][bB]
+*.[sS][dD][tT]
+*.[rR][aA][wW]
+*.[gG][xX][tT]
+*.[sS][cC][mM]
+*.[cC][hH][kK]
+*.[xX][tT][xX]
+/gamefiles/
+/disc/
+/extracted/
+/assets/
+
+# --- Translated or disassembled game code ---
+generated/
+*.gzf
+*.asm
+*.dis
+*.disasm
+/disassembly/
+/decompiled/
+/analysis/
+/ghidra/
+
+# --- Portable JDK and Ghidra ---
+/.tools/
+
+# --- Build outputs, saves, local settings ---
+build/
+out/
+.vscode/
+__pycache__/
+*.pyc
+*.o
+*.a
+lcs.ini
+.lcs-build-dir
+ps2_log.txt
+/play/
+/userdata/
+/backups/
+/LCSLauncher
+/launcher/art/local/

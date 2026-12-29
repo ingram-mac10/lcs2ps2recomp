@@ -1,0 +1,30 @@
+# The generated C++ (generated/ee) compiled to objects on its own: no link, no runtime library, nothing downloaded.
+# tools/compile_generated.py runs it. Flags, unity batches and precompiled headers are the game target's
+# (third_party/PS2Recomp/ps2xRuntime/CMakeLists.txt), without LTO.
+cmake_minimum_required(VERSION 3.21)
+project(lcs_generated_check LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+get_filename_component(LCS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+set(LCS_GENERATED_DIR "${LCS_ROOT}/generated/ee" CACHE PATH "Recompiled EE code")
+set(LCS_BATCH 32 CACHE STRING "Files per unity batch")
+set(RUNTIME "${LCS_ROOT}/third_party/PS2Recomp/ps2xRuntime")
+include("${RUNTIME}/cmake/ReleaseMode.cmake")
+
+file(GLOB SOURCES CONFIGURE_DEPENDS "${LCS_GENERATED_DIR}/*.cpp")
+if(NOT SOURCES)
+    message(FATAL_ERROR "No generated code in ${LCS_GENERATED_DIR}: run tools/recompile.py first")
+endif()
+add_library(lcs_generated OBJECT ${SOURCES})
+target_include_directories(lcs_generated PRIVATE "${LCS_GENERATED_DIR}" "${RUNTIME}/include" "${RUNTIME}/src/lib/Kernel"
+                           "${LCS_ROOT}/third_party/PS2Recomp/ps2xIOP/include")
+target_compile_definitions(lcs_generated PRIVATE PS2_RUNTIME_LOGS=1 PS2X_ENABLE_IOP_RPC_TRACE=1)
+set_target_properties(lcs_generated PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE ${LCS_BATCH})
+set(PCH "${RUNTIME}/include/ps2_runtime_macros.h" "${RUNTIME}/include/ps2_runtime.h")
+foreach(h ps2_recompiled_functions.h ps2_recompiled_stubs.h)
+    if(EXISTS "${LCS_GENERATED_DIR}/${h}")
+        list(APPEND PCH "${LCS_GENERATED_DIR}/${h}")
+    endif()
+endforeach()
+target_precompile_headers(lcs_generated PRIVATE ${PCH} "${RUNTIME}/include/ps2_syscalls.h" "${RUNTIME}/include/ps2_stubs.h")
+EnableFastReleaseMode(lcs_generated)

@@ -1,0 +1,165 @@
+// Host platform layer: window, events, keyboard / mouse / gamepad, audio output, frame pacing and the Dear ImGui
+// frame. The runtime and the renderer talk to the host only through this header (docs/NATIVE_RENDERER.md);
+// platform_sdl3.cpp implements it with SDL3. No SDL, windows.h or graphics-API types appear here.
+//
+// Threads: init / shutdown / pumpEvents / the frame calls and keyPressed belong to the main thread. The input
+// queries (keyDown, mouseDown, gamepad*) read a snapshot taken by pumpEvents and may be called from any thread
+// (the game thread reads the pad).
+#pragma once
+
+#include "platform/keys.h"
+
+#include <cstdint>
+#include <string>
+
+namespace platform
+{
+    using namespace gamekeys; // Key, GamepadButton, keyName
+
+    enum MouseButton : int
+    {
+        MOUSE_LEFT,
+        MOUSE_RIGHT,
+        MOUSE_MIDDLE,
+        MOUSE_BUTTON_COUNT,
+    };
+
+    // Sticks -1..1 (down / right positive), triggers 0..1.
+    enum GamepadAxis : int
+    {
+        AXIS_LEFT_X,
+        AXIS_LEFT_Y,
+        AXIS_RIGHT_X,
+        AXIS_RIGHT_Y,
+        AXIS_LEFT_TRIGGER,
+        AXIS_RIGHT_TRIGGER,
+        AXIS_COUNT,
+    };
+
+    struct WindowDesc
+    {
+        const char *title = "";
+        int width = 640;
+        int height = 448;
+        bool hidden = false; // not on the desktop or taskbar (scripted test runs)
+        bool vulkan = false; // for a Vulkan renderer (the surface comes from vulkanCreateSurface)
+    };
+
+    // Where the window was on the desktop, to open it there again (main.cpp keeps it in lcs.ini as window.*).
+    // x / y / width / height: the restored (not maximized) client area, in screen coordinates relative to the
+    // top-left of the monitor it is on. The monitor is found again by name, and by its desktop origin between two of
+    // the same model; when it is gone the window opens at the default place.
+    struct WindowPlacement
+    {
+        std::string display;            // monitor name
+        int displayX = 0, displayY = 0; // that monitor's desktop origin
+        int x = 0, y = 0, width = 0, height = 0;
+        bool maximized = false;
+    };
+    using PlacementChanged = void (*)(const WindowPlacement &placement);
+
+    // Before init: open the window at `placement` instead of centred on the primary monitor at the default size.
+    void setStartPlacement(const WindowPlacement &placement);
+    // Called on the main thread once the window has settled after a move / resize / maximize, and at shutdown. Not
+    // used for hidden windows (they are neither placed nor remembered).
+    void onPlacementChanged(PlacementChanged callback);
+
+    // Main thread. Full screen: borderless at the desktop's resolution on the monitor the window is on (no display mode
+    // change, so Alt+Tab and other monitors stay as they are); off: the window as it was before. Before init: how the
+    // window opens. A hidden window only remembers it. In full screen the mouse cursor hides after 2 s without moving.
+    void setFullscreen(bool on);
+    bool fullscreen();
+
+    // Main thread. Creates the window (no graphics API attached: the renderer makes its swapchain on
+    // nativeWindow()) and the Dear ImGui context with its input backend; the ImGui renderer belongs to the RHI.
+    bool init(const WindowDesc &desc);
+    void shutdown();
+    bool ready();
+    void *nativeWindow(); // HWND on Windows, null elsewhere
+
+    bool windowHidden(); // made with WindowDesc::hidden
+
+    // For the Metal renderer (macOS): the window's CAMetalLayer, made on the first call. Null elsewhere. Main thread.
+    void *metalLayer();
+
+    // For the Vulkan renderer (rhi::VulkanWindow), on a window made with WindowDesc::vulkan. Main thread.
+    const char *const *vulkanInstanceExtensions(uint32_t *count); // the instance extensions the surface needs
+    bool vulkanCreateSurface(void *instance, uint64_t *surface);  // VkInstance -> VkSurfaceKHR
+
+    // Main thread, once per host frame, in this order:
+    //   pumpEvents()      events + input snapshot
+    //   beginFrame()      new Dear ImGui frame (overlays / debug UI may draw from here on; the renderer's ImGui
+    //                     backend starts its frame just before)
+    //   endUiFrame()      Dear ImGui output finished (ImGui::GetDrawData), for the renderer to draw
+    //   ...the renderer draws and presents...
+    //   waitNextFrame()   sleeps until the next host frame (1/60 s unless setFrameRate says otherwise)
+    // frameStart false: an input refresh between frames (frame lead): the snapshot is new, keyPressed edges are kept for
+    // the next frame-start pump, which reports every press since the last one
+    void pumpEvents(bool frameStart = true);
+    // When the input snapshot the queries read was taken (std::chrono::steady_clock, ns): the start of a frame's input
+    // delay (any thread).
+    int64_t inputSnapshotNs();
+    bool quitRequested(); // window closed, or requestQuit
+    void requestQuit();   // as if the window was closed
+    void beginFrame();
+    void endUiFrame();
+    void waitNextFrame();
+    // Frame lead (main thread): waitNextFrame wakes `leadNs` before the next host frame and calls `atLead` (an input
+    // refresh and the start of the game's next frame, so it is ready by then: docs/PERFORMANCE.md 19); 0 = none.
+    // frameLeadRan(): whether the last waitNextFrame did (then the frame start need not start the game's frame).
+    using FrameLead = void (*)();
+    void setFrameLead(uint64_t leadNs, FrameLead atLead);
+    bool frameLeadRan();
+    bool frameSlept(); // the last waitNextFrame waited for its time (false: the host frame took the whole period or more)
+    void setFrameRate(double hz); // host frames per second for waitNextFrame (any thread; 60 by default)
+    double displayRefreshHz();    // the window's monitor's refresh rate (60 when unknown)
+    void delayPrecise(uint64_t ns); // sleep with sub-millisecond precision (any thread)
+
+    void windowSize(int &width, int &height); // drawable pixels
+    // The resolution, in pixels, of the monitor the window is on - before init, of the one it will open on. 0 x 0 when
+    // unknown. LCS_MONITOR=WxH (testing): that instead. Main thread, after setStartPlacement.
+    void monitorSize(int &width, int &height);
+    bool windowFocused(); // the window has the keyboard focus (main thread; false for a hidden window)
+
+    // Input (any thread; snapshot from the last pumpEvents).
+    bool keyDown(int key);
+    bool keyPressed(int key); // main thread: went down at the last pumpEvents
+    bool mouseDown(MouseButton button);
+    // The cursor in drawable pixels from the window's top-left (windowSize's units); false while it is not over the
+    // window, the mouse is captured or the window is hidden.
+    bool mousePosition(float &x, float &y);
+    bool gamepadConnected();
+    bool gamepadButton(GamepadButton button);
+    float gamepadAxis(GamepadAxis axis);
+    const char *gamepadName(); // "" without a gamepad (main thread)
+    // What kind of gamepad it is, from its maker's layout (any thread; None without one): the button prompts' glyphs.
+    enum class GamepadFamily : int
+    {
+        None,
+        Xbox,
+        PlayStation,
+        Nintendo,
+        Other,
+    };
+    GamepadFamily gamepadFamily();
+    // Vibration, motors 0..1 (low = the large, slow motor; high = the small, fast one). Any thread; applied at the next
+    // pumpEvents and held until changed (0, 0 stops).
+    void gamepadRumble(float low, float high);
+
+    // Mouse capture (main thread): the cursor hidden and held in the window, motion reported as relative counts. Off
+    // while the window is in the background.
+    void setMouseCaptured(bool on);
+    bool mouseCaptured();
+    // Mouse motion since the last call, in mouse counts (any thread; one consumer).
+    void takeMouseMotion(float &dx, float &dy);
+
+
+    // Audio output: interleaved 16-bit stereo at `rate`, pulled by `fill` on the audio thread.
+    using AudioFill = void (*)(int16_t *stereo, uint32_t frames);
+    bool audioAvailable(); // a playback device exists
+    bool audioOpen(uint32_t rate, uint32_t bufferFrames, AudioFill fill);
+    void audioClose();
+
+    // PNG (8-bit RGB, rows top-down) - screenshots.
+    bool writePng(const char *path, const uint8_t *rgb, int width, int height);
+}

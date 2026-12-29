@@ -1,0 +1,44 @@
+# Hand-made adjustments merged by tools/make_config.py into lcs.toml. Addresses: SLUS_214.23 v1.01 only.
+
+stubs = [
+  # _lf_bind waits for the IOP ROM's LOADFILE server, which does not exist here; the runtime's _sceSifLoadModule loads
+  # modules instead. Report success.
+  "ret0@0x00382CA8",
+  # libcdvd calls that RPC the IOP ROM's cdvdfsv server, also absent.
+  "sceCdSearchFile@0x00365758",   # calls sceCdLayerSearchFile(fp, name, 0)
+  "sceCdSearchFile@0x00365458",   # sceCdLayerSearchFile(fp, name, layer): the layer is ignored
+  "sceCdGetDiskType@0x00366280",  # sceCdGetDiskType2
+  "sceCdDiskReady@0x00365E20",    # sceCdDiskReady_old
+]
+
+# Data words with the value of a code address that are something else, so tools/find_missing_functions.py must not start a
+# function there. Each lies in the middle of a function, with code running straight into it.
+not_functions = [
+  0x00180008, 0x0018000C, 0x00180014, 0x00180018, 0x0018001C,  # pairs of 16-bit numbers, tables around 0x0038D150
+  0x00180800,  # table of small packed numbers at 0x003C8708
+  0x00181800,  # packed bytes at 0x00387970
+  0x002E3A30,  # the text "0:." of "host0:." at 0x003D6AD4
+]
+
+# The follow cameras, FUN_00281E90 and FUN_00283EB8, turn their heading by an amount per frame and make it a speed:
+# `(new - old) / max(ms_fTimeStep, 1.0)`. Above 50 fps (the 60 fps option) the step is below 1.0 and the camera would turn
+# 0.83 times as fast. The 1.0 becomes 0.001, held in the register the quotient goes to, in the place
+# of the two hazard nops: `lui $at, 0x3A83; mtc1 $at, $fD; max.s`. At 30 fps nothing changes.
+[[patches]]
+address = "0x00282E28"
+value = "0x3C013A83"
+[[patches]]
+address = "0x00282E2C"
+value = "0x4481A800"
+[[patches]]
+address = "0x00282E30"
+value = "0x46150028"
+[[patches]]
+address = "0x00284A3C"
+value = "0x3C013A83"
+[[patches]]
+address = "0x00284A40"
+value = "0x4481D800"
+[[patches]]
+address = "0x00284A44"
+value = "0x461B0868"

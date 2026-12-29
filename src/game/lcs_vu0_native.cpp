@@ -1,0 +1,885 @@
+// Origin: THIRD_PARTY.md. LCS's collision overlay and clip / matrix programs are the same bytes at the
+// same addresses (the hashes below match its VU0 memory; checked 2026-12-27), so the imported natives serve it unchanged; 0x0C00,
+// which only LCS calls, is added.
+//
+// Native versions of the game's two hottest VU0 microprograms (about a quarter of the EE thread when interpreted:
+// they read MAC flags, so the interpreter runs them on its exact path). Transcribed pair by pair from the
+// microcode; the maths uses the same per-lane rules as the compiled VU1 code (runtime/ps2_vu1_compiled.h), so
+// results are bit-identical to the interpreter. Registered by code hash: they only run while VU0 code memory
+// holds exactly the game's programs. PS2X_VU0_VERIFY=1 checks them against the interpreter on live data.
+#include "ps2_runtime.h"
+#include "runtime/ps2_vu0_native.h"
+#include "runtime/ps2_vu1_compiled.h"
+
+#include <cstdint>
+#include <cmath>
+#include <cstring>
+#include <limits>
+
+namespace
+{
+    using vu1v::fused;
+    using vu1v::load;
+    using vu1v::operand;
+    using vu1v::splat;
+    using vu1v::store;
+
+    // The program's view of VU0's registers. [gta-recomp] VF and ACC are the context's own (`__m128 vu0_vf[32]` has
+    // this layout), worked on in place: copying the whole register file in and out was ~1 KB per call at ~3,100 calls
+    // a frame. VF0 reads (0, 0, 0, 1) during the call and the context's own VF0 is put back after, as the copy left it
+    // (writes to VF0 were never stored); VI is copied (VI0 reads 0; VI1..15 stored back by storeRegs).
+    struct Vu0Regs
+    {
+        float (*vf)[4] = nullptr;
+        float *acc = nullptr;
+        int16_t vi[16] = {};
+        R5900Context *ctx = nullptr;
+        __m128 savedVf0 = _mm_setzero_ps();
+
+        Vu0Regs() = default;
+        Vu0Regs(const Vu0Regs &) = delete;
+        Vu0Regs &operator=(const Vu0Regs &) = delete;
+        ~Vu0Regs()
+        {
+            if (ctx)
+                ctx->vu0_vf[0] = savedVf0;
+        }
+    };
+
+    void loadRegs(R5900Context *ctx, Vu0Regs &r)
+    {
+        r.ctx = ctx;
+        r.savedVf0 = ctx->vu0_vf[0];
+        ctx->vu0_vf[0] = _mm_setr_ps(0.0f, 0.0f, 0.0f, 1.0f); // as copyVu0ContextToState
+        r.vf = reinterpret_cast<float (*)[4]>(ctx->vu0_vf);
+        r.acc = reinterpret_cast<float *>(&ctx->vu0_acc);
+        for (int i = 0; i < 16; ++i)
+            r.vi[i] = static_cast<int16_t>(ctx->vi[i]);
+        r.vi[0] = 0;
+    }
+
+    void storeRegs(const Vu0Regs &r, R5900Context *ctx)
+    {
+        for (int i = 1; i < 16; ++i) // (VF / ACC were written in place)
+            ctx->vi[i] = static_cast<uint16_t>(r.vi[i]);
+    }
+
+    // VF = a * b.bc  (MUL / MULA with a broadcast)
+    vu1v::V mulBc(const float *a, const float *b, int bc) { return operand(vu1v::mul(operand(load(a)), splat(vu1fast::operand(b[bc])))); }
+    // ACC + a * b.bc  (MADD / MADDA)
+    vu1v::V maddBc(const float *acc, const float *a, const float *b, int bc)
+    {
+        return fused<0xFu, false>(operand(load(acc)), operand(load(a)), splat(vu1fast::operand(b[bc])));
+    }
+
+    // MAC sign flags of a full-dest result, as FMAND sees them: bit 7 = x ... bit 4 = w
+    int16_t signFlags(const float *v)
+    {
+        int16_t flags = 0;
+        for (int c = 0; c < 4; ++c)
+        {
+            uint32_t bits;
+            std::memcpy(&bits, &v[c], 4);
+            if (bits & 0x80000000u)
+                flags |= static_cast<int16_t>(0x80 >> c);
+        }
+        return flags;
+    }
+
+    void lqi(Vu0Regs &r, int vf, int vi, const uint8_t *data, uint32_t size)
+    {
+        const uint32_t addr = (static_cast<uint32_t>(static_cast<uint16_t>(r.vi[vi])) * 16u) & (size - 1u);
+        std::memcpy(r.vf[vf], data + addr, 16);
+        r.vi[vi] = static_cast<int16_t>(r.vi[vi] + 1);
+    }
+
+    void sqi(Vu0Regs &r, int vf, int vi, uint8_t *data, uint32_t size)
+    {
+        const uint32_t addr = (static_cast<uint32_t>(static_cast<uint16_t>(r.vi[vi])) * 16u) & (size - 1u);
+        std::memcpy(data + addr, r.vf[vf], 16);
+        r.vi[vi] = static_cast<int16_t>(r.vi[vi] + 1);
+    }
+
+    // [perf] The quick paths of the three programs below. The VU's rules (denormals are zero, results saturate, a sum is
+    // decided on its exact value near zero) need work after every operation - but they can't change anything when every
+    // input is zero or of ordinary size: with 2^-40 <= |x| < 2^60 a product is a multiple of 2^-126 and below 2^120, so no
+    // sum or product here is a denormal, overflows, or is non-zero yet smaller than the smallest normal number (2^-126).
+    // Tame looks at the inputs once; then the maths is the bare host operations (the same results, bit for bit:
+    // PS2X_VU0_VERIFY=1, tools/vu0_check.py). Anything else takes the exact paths below (city: 1 box test in 2,300, 1 matrix
+    // product in 400).
+#if defined(LCS_VU0_EXACT) // tools/vu0_check.py: the reference
+    constexpr bool kQuick = false;
+#else
+    constexpr bool kQuick = true;
+#endif
+    struct Tame
+    {
+        __m128i most = _mm_setzero_si128(), least = _mm_set1_epi32(-1);
+        void see(__m128 v)
+        {
+            const __m128i size = _mm_and_si128(_mm_castps_si128(v), _mm_set1_epi32(0x7FFFFFFF));
+            most = _mm_max_epi32(most, size);
+            least = _mm_min_epu32(least, _mm_sub_epi32(size, _mm_set1_epi32(1))); // (zero wraps to the largest)
+        }
+        bool all() const
+        {
+            const __m128i low = _mm_set1_epi32(0x2B7FFFFF); // 2^-40, less one
+            const __m128i ok = _mm_andnot_si128(_mm_cmpgt_epi32(most, _mm_set1_epi32(0x5D7FFFFF)), _mm_cmpeq_epi32(_mm_min_epu32(least, low), low));
+            return _mm_movemask_ps(_mm_castsi128_ps(ok)) == 0xF;
+        }
+    };
+    template <int C>
+    __m128 all4(__m128 v) { return _mm_shuffle_ps(v, v, _MM_SHUFFLE(C, C, C, C)); }
+    __m128 xyz0(__m128 v) { return _mm_and_ps(v, _mm_castsi128_ps(_mm_setr_epi32(-1, -1, -1, 0))); }
+    __m128 row(const uint8_t *data, uint32_t at) { return _mm_loadu_ps(reinterpret_cast<const float *>(data + at * 16u)); }
+    // MINI / MAX against zero: the smaller (larger) one, else the zero - so -0 gives +0, like MINPS and MAXPS do. The
+    // zero is hidden from arm64 compilers, which otherwise pick FMINNM (-0 below +0).
+    __m128 plainZero()
+    {
+        __m128 zero = _mm_setzero_ps();
+#if defined(__aarch64__) && defined(__GNUC__)
+        __asm__("" : "+w"(zero));
+#endif
+        return zero;
+    }
+    // the sign flags of a result as FMAND sees them: x 0x80 ... w 0x10
+    uint16_t signs4(__m128 v)
+    {
+        static constexpr uint8_t kFlags[16] = {0x00, 0x80, 0x40, 0xC0, 0x20, 0xA0, 0x60, 0xE0, 0x10, 0x90, 0x50, 0xD0, 0x30, 0xB0, 0x70, 0xF0};
+        return kFlags[_mm_movemask_ps(v)];
+    }
+
+    // boxClip: the box's most negative and most positive corner on each side of three sets of four planes
+    bool boxClipQuick(R5900Context *ctx, const uint8_t *data, uint32_t size)
+    {
+        const uint32_t at = static_cast<uint16_t>(ctx->vi[15] + 24u);
+        if ((at + 12u) * 16u > size)
+            return false; // the rows wrap round
+        const __m128 low = ctx->vu0_vf[1], extent = _mm_sub_ps(ctx->vu0_vf[2], low);
+        Tame tame;
+        tame.see(xyz0(low));
+        tame.see(xyz0(ctx->vu0_vf[2]));
+        tame.see(xyz0(extent));
+        for (uint32_t i = 0; i < 12u; ++i)
+            tame.see(row(data, at + i));
+        if (!tame.all())
+            return false;
+        const __m128 zero = plainZero();
+        const __m128 lx = all4<0>(low), ly = all4<1>(low), lz = all4<2>(low), ex = all4<0>(extent), ey = all4<1>(extent), ez = all4<2>(extent);
+        uint32_t negative = 0u, positive = 0u;
+        __m128 corner, vx, vy, vz, nx, ny, nz, px, py, pz, lowest, highest, acc;
+        uint16_t lowFlags = 0u, highFlags = 0u;
+        for (uint32_t set = 0; set < 3u; ++set)
+        {
+            const uint32_t r = at + set * 4u;
+            const __m128 m0 = row(data, r), m1 = row(data, r + 1u), m2 = row(data, r + 2u);
+            corner = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(m0, lx), _mm_mul_ps(m1, ly)), _mm_mul_ps(m2, lz)), row(data, r + 3u));
+            vx = _mm_mul_ps(m0, ex);
+            vy = _mm_mul_ps(m1, ey);
+            vz = _mm_mul_ps(m2, ez);
+            nx = _mm_min_ps(vx, zero), ny = _mm_min_ps(vy, zero), nz = _mm_min_ps(vz, zero);
+            px = _mm_max_ps(vx, zero), py = _mm_max_ps(vy, zero), pz = _mm_max_ps(vz, zero);
+            lowest = _mm_add_ps(_mm_add_ps(_mm_add_ps(corner, nx), ny), nz);
+            acc = _mm_add_ps(_mm_add_ps(corner, px), py);
+            highest = _mm_add_ps(acc, pz);
+            lowFlags = signs4(lowest);
+            highFlags = signs4(highest);
+            negative = negative << 4 | lowFlags;
+            positive = positive << 4 | highFlags;
+        }
+        __m128 *const vf = ctx->vu0_vf;
+        vf[2] = _mm_blend_ps(extent, vf[2], 0x8);
+        for (uint32_t i = 0; i < 4u; ++i)
+            vf[3u + i] = row(data, (at + 12u + i) & (size / 16u - 1u)); // (read ahead for a fourth set: past the end at 220)
+        vf[7] = corner, vf[8] = vx, vf[9] = vy, vf[10] = vz;
+        vf[11] = nx, vf[12] = ny, vf[13] = nz, vf[14] = px, vf[15] = py, vf[16] = pz;
+        vf[17] = lowest, vf[18] = highest, vf[31] = zero;
+        ctx->vu0_acc = acc;
+        ctx->vi[1] = static_cast<uint16_t>(negative);
+        ctx->vi[2] = static_cast<uint16_t>(positive);
+        ctx->vi[3] = 0u;
+        ctx->vi[4] = static_cast<uint16_t>(at + 16u);
+        ctx->vi[5] = 240u;
+        ctx->vi[6] = lowFlags;
+        ctx->vi[7] = highFlags;
+        return true;
+    }
+
+    // sphereClip: a sphere against the same three sets
+    bool sphereClipQuick(R5900Context *ctx, const uint8_t *data, uint32_t size, uint32_t from)
+    {
+        const uint32_t at = static_cast<uint16_t>(ctx->vi[15] + from);
+        if ((at + 12u) * 16u > size)
+            return false;
+        const __m128 sphere = ctx->vu0_vf[1];
+        Tame tame;
+        tame.see(sphere);
+        for (uint32_t i = 0; i < 12u; ++i)
+            tame.see(row(data, at + i));
+        if (!tame.all())
+            return false;
+        const __m128 x = all4<0>(sphere), y = all4<1>(sphere), z = all4<2>(sphere), radius = all4<3>(sphere);
+        uint32_t inside = 0u, outside = 0u;
+        __m128 distance, minus, plus;
+        uint16_t flags = 0u;
+        for (uint32_t set = 0; set < 3u; ++set)
+        {
+            const uint32_t r = at + set * 4u;
+            distance = _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(row(data, r), x), _mm_mul_ps(row(data, r + 1u), y)), _mm_mul_ps(row(data, r + 2u), z)), row(data, r + 3u));
+            minus = _mm_sub_ps(radius, distance);
+            plus = _mm_add_ps(distance, radius);
+            flags = signs4(plus);
+            inside = inside << 4 | signs4(minus);
+            outside = outside << 4 | flags;
+        }
+        __m128 *const vf = ctx->vu0_vf;
+        for (uint32_t i = 0; i < 4u; ++i)
+            vf[2u + i] = row(data, at + 8u + i);
+        vf[6] = distance, vf[7] = minus, vf[8] = plus, vf[31] = _mm_set1_ps(1.0f);
+        ctx->vu0_acc = distance;
+        ctx->vi[1] = static_cast<uint16_t>(inside);
+        ctx->vi[2] = static_cast<uint16_t>(outside);
+        ctx->vi[3] = 0u;
+        ctx->vi[4] = static_cast<uint16_t>(at + 12u);
+        ctx->vi[5] = 240u;
+        ctx->vi[6] = flags;
+        return true;
+    }
+
+    // matrixTimes3From: three 4x4 matrix products
+    bool matrixTimes3Quick(R5900Context *ctx, uint8_t *data, uint32_t size, uint32_t from, uint32_t to)
+    {
+        const uint32_t base = ctx->vi[15];
+        if ((base + to + 12u) * 16u > size) // (`to` is the higher range)
+            return false;
+        Tame tame;
+        for (uint32_t i = 0; i < 4u; ++i)
+            tame.see(ctx->vu0_vf[1u + i]);
+        for (uint32_t i = 0; i < 12u; ++i)
+            tame.see(row(data, base + from + i));
+        if (!tame.all())
+            return false;
+        __m128 in[4][4];
+        for (int v = 0; v < 4; ++v)
+        {
+            const __m128 vector = ctx->vu0_vf[1 + v];
+            in[v][0] = all4<0>(vector), in[v][1] = all4<1>(vector), in[v][2] = all4<2>(vector), in[v][3] = all4<3>(vector);
+        }
+        __m128 *const vf = ctx->vu0_vf;
+        for (uint32_t set = 0; set < 3u; ++set)
+        {
+            const uint32_t r = base + from + set * 4u, w = base + to + set * 4u;
+            const __m128 m0 = row(data, r), m1 = row(data, r + 1u), m2 = row(data, r + 2u), m3 = row(data, r + 3u);
+            for (uint32_t v = 0; v < 4u; ++v)
+            {
+                const __m128 acc = _mm_add_ps(_mm_add_ps(_mm_mul_ps(m0, in[v][0]), _mm_mul_ps(m1, in[v][1])), _mm_mul_ps(m2, in[v][2]));
+                const __m128 out = _mm_add_ps(acc, _mm_mul_ps(m3, in[v][3]));
+                _mm_storeu_ps(reinterpret_cast<float *>(data + (w + v) * 16u), out);
+                if (set == 2u)
+                {
+                    vf[13u + v] = out;
+                    ctx->vu0_acc = acc;
+                }
+            }
+            if (set == 2u)
+                vf[5] = m0, vf[6] = m1, vf[7] = m2, vf[8] = m3;
+        }
+        ctx->vi[1] = static_cast<uint16_t>(base + from + 12u);
+        ctx->vi[2] = static_cast<uint16_t>(base + to + 12u);
+        ctx->vi[3] = 0u;
+        return true;
+    }
+
+    // VU0 0x0CF8: sector box vs three plane sets (FUN_002F7528 via FUN_0030C8D4). In: vf1 = box min, vf2 = box max,
+    // vi15 = VU address of the matrices. Out: vi1 / vi2 = per set the sign flags of the box's most negative /
+    // most positive transformed corner (4 bits each, shifted in by 4 per set).
+    void boxClip(R5900Context *ctx, uint8_t *data, uint32_t size)
+    {
+        if (kQuick && boxClipQuick(ctx, data, size))
+            return;
+        Vu0Regs r;
+        loadRegs(ctx, r);
+        r.vi[4] = static_cast<int16_t>(r.vi[15] + 24);                     // 0cf8 IADDIU vi4, vi15, 24
+        store<0xFu>(r.vf[31], mulBc(r.vf[0], r.vf[0], 0));                 // 0d00 MULx vf31, vf0, vf0x | IADD vi1 = 0
+        r.vi[1] = 0;
+        store<0x7u>(r.vf[2], operand(vu1v::sub(operand(load(r.vf[2])), operand(load(r.vf[1]))))); // 0d08 SUB.xyz | vi2 = 0
+        r.vi[2] = 0;
+        r.vi[3] = 3;                                                        // 0d10
+        r.vi[5] = 240;                                                      // 0d18
+        lqi(r, 3, 4, data, size);                                           // 0d20..0d38
+        lqi(r, 4, 4, data, size);
+        lqi(r, 5, 4, data, size);
+        lqi(r, 6, 4, data, size);
+        // [perf] as matrixTimes3From: the broadcasts of vf1 / vf2 / vf0.w (not written in the loop) cleaned once, vf31
+        // (0) cleaned once, ACC kept in a register and stored at the end - the same operations (PS2X_VU0_VERIFY=1)
+        const vu1v::V b1x = splat(vu1fast::operand(r.vf[1][0])), b1y = splat(vu1fast::operand(r.vf[1][1])),
+                      b1z = splat(vu1fast::operand(r.vf[1][2])), b2x = splat(vu1fast::operand(r.vf[2][0])),
+                      b2y = splat(vu1fast::operand(r.vf[2][1])), b2z = splat(vu1fast::operand(r.vf[2][2])),
+                      one = splat(vu1fast::operand(r.vf[0][3])), zero = operand(load(r.vf[31]));
+        vu1v::V acc = load(r.acc);
+        do
+        {
+            r.vi[1] = static_cast<int16_t>(r.vi[1] << 4);                   // 0d40..0d58 IADD vi1, vi1, vi1 (x4)
+            const vu1v::V v3 = operand(load(r.vf[3])), v4 = operand(load(r.vf[4])), v5 = operand(load(r.vf[5]));
+            acc = operand(vu1v::mul(v3, b1x));                              // 0d40 MULAx  acc = vf3 * vf1x
+            acc = fused<0xFu, false>(operand(acc), v4, b1y);                // 0d48 MADDAy
+            acc = fused<0xFu, false>(operand(acc), v5, b1z);                // 0d50 MADDAz
+            const vu1v::V v7 = fused<0xFu, false>(operand(acc), operand(load(r.vf[6])), one); // 0d58 MADDw vf7 = acc + vf6 * 1
+            store<0xFu>(r.vf[7], v7);
+            const vu1v::V v8 = operand(vu1v::mul(v3, b2x)), v9 = operand(vu1v::mul(v4, b2y)), v10 = operand(vu1v::mul(v5, b2z));
+            store<0xFu>(r.vf[8], v8);                                       // 0d60 MULx vf8
+            store<0xFu>(r.vf[9], v9);                                       // 0d68 MULy vf9
+            store<0xFu>(r.vf[10], v10);                                     // 0d70 MULz vf10
+            r.vi[2] = static_cast<int16_t>(r.vi[2] << 4);                   // 0d60..0d78 IADD vi2, vi2, vi2 (x4)
+            const vu1v::V lo[3] = {vu1v::min(operand(v8), zero), vu1v::min(operand(v9), zero), vu1v::min(operand(v10), zero)};
+            const vu1v::V hi[3] = {vu1v::max(operand(v8), zero), vu1v::max(operand(v9), zero), vu1v::max(operand(v10), zero)};
+            for (int i = 0; i < 3; ++i)                                     // 0d80..0da8 MINI / MAX against vf31 (0)
+            {
+                store<0xFu>(r.vf[11 + i], lo[i]);
+                store<0xFu>(r.vf[14 + i], hi[i]);
+            }
+            const vu1v::V base = operand(vu1v::mul(operand(v7), one));      // 0db0 / 0dd0 MULAw acc = vf7
+            lqi(r, 3, 4, data, size);                                       // | LQI vf3 (next set)
+            acc = fused<0xFu, false>(operand(base), operand(lo[0]), one);   // 0db8 MADDAw | LQI vf4
+            lqi(r, 4, 4, data, size);
+            acc = fused<0xFu, false>(operand(acc), operand(lo[1]), one);    // 0dc0 MADDAw | LQI vf5
+            lqi(r, 5, 4, data, size);
+            store<0xFu>(r.vf[17], fused<0xFu, false>(operand(acc), operand(lo[2]), one)); // 0dc8 MADDw vf17 (most negative corner) | LQI vf6
+            lqi(r, 6, 4, data, size);
+            acc = fused<0xFu, false>(operand(base), operand(hi[0]), one);   // 0dd8 MADDAw
+            acc = fused<0xFu, false>(operand(acc), operand(hi[1]), one);    // 0de0 MADDAw
+            store<0xFu>(r.vf[18], fused<0xFu, false>(operand(acc), operand(hi[2]), one)); // 0de8 MADDw vf18 (most positive corner)
+            r.vi[6] = static_cast<int16_t>(r.vi[5] & signFlags(r.vf[17]));  // 0de8 FMAND: flags of 0dc8 (4 pairs earlier)
+            r.vi[1] = static_cast<int16_t>(r.vi[1] | r.vi[6]);              // 0df0 IOR
+            r.vi[3] = static_cast<int16_t>(r.vi[3] - 1);                    // 0df8 ISUBIU
+            r.vi[7] = static_cast<int16_t>(r.vi[5] & signFlags(r.vf[18]));  // 0e08 FMAND: flags of 0de8
+            r.vi[2] = static_cast<int16_t>(r.vi[2] | r.vi[7]);              // 0e18 IOR (delay slot of 0e10 IBNE)
+        } while (r.vi[3] != 0);
+        store<0xFu>(r.acc, acc);
+        storeRegs(r, ctx);
+    }
+
+    // VU0 0x0C10: a sphere against three plane sets (the sphere variant of boxClip). In: vf1 = centre (xyz) and
+    // radius (w), vi15 = VU address of the matrices (at vi15+24). Out: vi1 / vi2 = per set the sign flags of
+    // radius - distance / distance + radius (4 bits each, shifted in by 4 per set). 18.8k calls / 5 s while driving.
+    void sphereClipFrom(R5900Context *ctx, uint8_t *data, uint32_t size, int16_t from)
+    {
+        if (kQuick && sphereClipQuick(ctx, data, size, from))
+            return;
+        Vu0Regs r;
+        loadRegs(ctx, r);
+        r.vi[4] = static_cast<int16_t>(r.vi[15] + from);                   // 0c10 IADDIU vi4, vi15, 24 (0c08: 12)
+        store<0xFu>(r.vf[31], mulBc(r.vf[0], r.vf[0], 0));                 // 0c18 MULx vf31, vf0, vf0x | IADD vi1 = 0
+        r.vi[1] = 0;
+        store<0xFu>(r.vf[31], operand(vu1v::add(operand(load(r.vf[31])), splat(vu1fast::operand(r.vf[0][3]))))); // 0c20 ADDw vf31 (= 1) | vi2 = 0
+        r.vi[2] = 0;
+        r.vi[3] = 3;                                                        // 0c28
+        r.vi[5] = 240;                                                      // 0c30
+        do
+        {
+            lqi(r, 2, 4, data, size);                                       // 0c38..0c50
+            lqi(r, 3, 4, data, size);
+            lqi(r, 4, 4, data, size);
+            lqi(r, 5, 4, data, size);
+            r.vi[1] = static_cast<int16_t>(r.vi[1] << 4);                   // 0c58..0c70 IADD vi1, vi1, vi1 (x4)
+            store<0xFu>(r.acc, mulBc(r.vf[2], r.vf[1], 0));                 // 0c58 MULAx
+            store<0xFu>(r.acc, maddBc(r.acc, r.vf[3], r.vf[1], 1));         // 0c60 MADDAy
+            store<0xFu>(r.acc, maddBc(r.acc, r.vf[4], r.vf[1], 2));         // 0c68 MADDAz
+            store<0xFu>(r.vf[6], maddBc(r.acc, r.vf[5], r.vf[0], 3));       // 0c70 MADDw vf6 = distances
+            r.vi[2] = static_cast<int16_t>(r.vi[2] << 4);                   // 0c78..0c90 IADD vi2, vi2, vi2 (x4)
+            store<0xFu>(r.acc, mulBc(r.vf[31], r.vf[1], 3));                // 0c78 MULAw acc = radius
+            store<0xFu>(r.vf[7], fused<0xFu, true>(operand(load(r.acc)), operand(load(r.vf[6])), splat(vu1fast::operand(r.vf[0][3])))); // 0c80 MSUBw vf7
+            store<0xFu>(r.acc, mulBc(r.vf[6], r.vf[0], 3));                 // 0c98 MULAw acc = vf6
+            store<0xFu>(r.vf[8], maddBc(r.acc, r.vf[31], r.vf[1], 3));      // 0ca0 MADDw vf8 = vf6 + radius
+            r.vi[6] = static_cast<int16_t>(r.vi[5] & signFlags(r.vf[7]));   // 0ca0 FMAND: flags of 0c80 (4 pairs earlier)
+            r.vi[1] = static_cast<int16_t>(r.vi[1] | r.vi[6]);              // 0ca8 IOR
+            r.vi[3] = static_cast<int16_t>(r.vi[3] - 1);                    // 0cb0 ISUBIU
+            r.vi[6] = static_cast<int16_t>(r.vi[5] & signFlags(r.vf[8]));   // 0cc0 FMAND: flags of 0ca0
+            r.vi[2] = static_cast<int16_t>(r.vi[2] | r.vi[6]);              // 0cd0 IOR (delay slot of 0cc8 IBNE)
+        } while (r.vi[3] != 0);
+        storeRegs(r, ctx);
+    }
+
+    void sphereClip(R5900Context *ctx, uint8_t *data, uint32_t size) { sphereClipFrom(ctx, data, size, 24); }
+    // VU0 0x0C00: the same with the matrices at vi15+12 (0c00 B 0x0c18 | 0c08 IADDIU vi4, vi15, 12)
+    void sphereClipFirst(R5900Context *ctx, uint8_t *data, uint32_t size) { sphereClipFrom(ctx, data, size, 12); }
+
+    // VU0 0x0E30: vf1..vf12 stored to vi15+0 .. vi15+11 (the last in the E bit's delay slot)
+    void storeTwelve(R5900Context *ctx, uint8_t *data, uint32_t size)
+    {
+        const uint32_t base = static_cast<uint16_t>(ctx->vi[15]);
+        for (uint32_t n = 0; n < 12u; ++n)
+        {
+            float v[4];
+            _mm_storeu_ps(v, ctx->vu0_vf[1 + n]);
+            std::memcpy(data + (((base + n) * 16u) & (size - 1u)), v, 16);
+        }
+    }
+
+    // VU0 0x0EB8: three 4x4 matrix products. In: vf1..vf4 = vectors, vi15 = VU address; matrices at vi15+12,
+    // results to vi15+24 (12 quadwords). 0x0E98 runs the same loop on the matrices at vi15 into vi15+12.
+    void matrixTimes3From(R5900Context *ctx, uint8_t *data, uint32_t size, int16_t from, int16_t to)
+    {
+        if (kQuick && matrixTimes3Quick(ctx, data, size, static_cast<uint32_t>(from), static_cast<uint32_t>(to)))
+            return;
+        Vu0Regs r;
+        loadRegs(ctx, r);
+        r.vi[1] = static_cast<int16_t>(r.vi[15] + from);                    // 0eb8 / 0e98
+        r.vi[2] = static_cast<int16_t>(r.vi[15] + to);                      // 0ec0 / 0ea0
+        r.vi[3] = 3;                                                        // 0ec8 / 0eb0 (delay slot of 0ea8 B)
+        // [perf] the same operations as mulBc / maddBc, with what repeats taken out of the loop: the inputs vf1..vf4
+        // (not written here) as cleaned broadcasts once per call, each matrix row cleaned once per matrix, ACC kept in
+        // a register (still cleaned as an operand each time) and stored once at the end (bit-identical:
+        // PS2X_VU0_VERIFY=1; PERFORMANCE.md 22)
+        vu1v::V in[4][4];
+        for (int v = 0; v < 4; ++v)
+            for (int c = 0; c < 4; ++c)
+                in[v][c] = splat(vu1fast::operand(r.vf[1 + v][c]));
+        vu1v::V acc = load(r.acc);
+        do
+        {
+            lqi(r, 5, 1, data, size);                                       // 0ed0..0ee8
+            lqi(r, 6, 1, data, size);
+            lqi(r, 7, 1, data, size);
+            lqi(r, 8, 1, data, size);
+            const vu1v::V m0 = operand(load(r.vf[5])), m1 = operand(load(r.vf[6])), m2 = operand(load(r.vf[7])),
+                          m3 = operand(load(r.vf[8]));
+            for (int v = 0; v < 4; ++v)                                     // 0ef0..0f68: vf13+v = M * vf(1+v)
+            {
+                acc = operand(vu1v::mul(m0, in[v][0]));                     // MULAx
+                acc = fused<0xFu, false>(operand(acc), m1, in[v][1]);       // MADDAy
+                acc = fused<0xFu, false>(operand(acc), m2, in[v][2]);       // MADDAz
+                store<0xFu>(r.vf[13 + v], fused<0xFu, false>(operand(acc), m3, in[v][3])); // MADDw
+            }
+            r.vi[3] = static_cast<int16_t>(r.vi[3] - 1);                    // 0f68 ISUBIU
+            sqi(r, 13, 2, data, size);                                      // 0f70..0f80
+            sqi(r, 14, 2, data, size);
+            sqi(r, 15, 2, data, size);
+            sqi(r, 16, 2, data, size);                                      // 0f90 (delay slot of 0f88 IBNE)
+        } while (r.vi[3] != 0);
+        store<0xFu>(r.acc, acc);
+        storeRegs(r, ctx);
+    }
+
+    void matrixTimes3(R5900Context *ctx, uint8_t *data, uint32_t size) { matrixTimes3From(ctx, data, size, 12, 24); }
+    void matrixTimes3First(R5900Context *ctx, uint8_t *data, uint32_t size) { matrixTimes3From(ctx, data, size, 0, 12); }
+
+    // ---- the collision overlay (.vutext MPG at 0x48055C -> VU0 0x000, 245 pairs; game-internals.md 6c) ----------
+    // Two programs ran ~22% of the EE thread interpreted (2026-10-23): 0x020 line segment vs triangle and 0x3A0 sphere
+    // vs triangle (with the subroutine at 0x228). Both read MAC / clip flags, so the interpreter ran them on its exact
+    // path. Their code is padded with NOPs so that every flag read sees one known instruction: FMAND sees the MAC
+    // flags of the FMAC 4 pairs before it, FCAND the CLIPs issued 4+ pairs before it, Q is read after WAITQ or 7+
+    // pairs after the division; a pair's LOI sets I for the following pairs; a lower MOVE reads its source before the
+    // same pair's upper write. Their I, Q and clip flags are left as the interpreter leaves them.
+    struct CollisionVu
+    {
+        Vu0Regs r;
+        float q, i;
+        uint32_t clip;
+
+        explicit CollisionVu(R5900Context *ctx) : q(ctx->vu0_q), i(ctx->vu0_i), clip(ctx->vu0_clip_flags) { loadRegs(ctx, r); }
+        void finish(R5900Context *ctx) const
+        {
+            storeRegs(r, ctx);
+            ctx->vu0_q = q;
+            ctx->vu0_i = i;
+            ctx->vu0_clip_flags = clip;
+            ctx->vu0_clip_flags2 = clip;
+        }
+
+        vu1v::V vf(int n) const { return operand(load(r.vf[n])); }
+        vu1v::V lane(int n, int c) const { return splat(vu1fast::operand(r.vf[n][c])); }
+        vu1v::V acc() const { return operand(load(r.acc)); }
+        static vu1v::V add(vu1v::V a, vu1v::V b) { return operand(vu1v::add(a, b)); }
+        static vu1v::V sub(vu1v::V a, vu1v::V b) { return operand(vu1v::sub(a, b)); }
+        static vu1v::V mul(vu1v::V a, vu1v::V b) { return operand(vu1v::mul(a, b)); }
+        // (x, y, z) -> (y, z, x) and (z, x, y): OPMULA / OPMSUB operands
+        static vu1v::V yzx(vu1v::V v) { return vu1v::yzx(v); }
+        static vu1v::V zxy(vu1v::V v) { return vu1v::zxy(v); }
+
+        void itof0(int n)
+        {
+            store<0xFu>(r.vf[n], vu1v::intToFloat(load(r.vf[n])));
+        }
+        // ACC.w / dest.w = the sum of v.xyz (MULAx.w, MADDAy.w, MADDz.w with vf0.w = 1)
+        void dotW(int dest, int v)
+        {
+            store<0x8u>(r.acc, mul(vf(0), lane(v, 0)));
+            store<0x8u>(r.acc, fused<0x8u, false>(acc(), vf(0), lane(v, 1)));
+            store<0x8u>(r.vf[dest], fused<0x8u, false>(acc(), vf(0), lane(v, 2)));
+        }
+        // the MAC sign flags FMAND sees for a result written to `lanes` (bit 0 = x ... bit 3 = w): x 0x80 ... w 0x10
+        uint16_t signs(int n, unsigned lanes) const
+        {
+            uint16_t m = 0;
+            for (int c = 0; c < 4; ++c)
+                if ((lanes & (1u << c)) && std::signbit(r.vf[n][c]))
+                    m |= static_cast<uint16_t>(0x80 >> c);
+            return m;
+        }
+        uint16_t accSigns(unsigned lanes) const
+        {
+            uint16_t m = 0;
+            for (int c = 0; c < 4; ++c)
+                if ((lanes & (1u << c)) && std::signbit(r.acc[c]))
+                    m |= static_cast<uint16_t>(0x80 >> c);
+            return m;
+        }
+        // CLIPw.xyz fs, ft.w (as VU1Interpreter: the bit patterns against |w|), shifted into the clip flags
+        void clipW(int fs, int ft)
+        {
+            uint32_t wBits;
+            std::memcpy(&wBits, &r.vf[ft][3], 4);
+            const int32_t limit = (wBits & 0x7F800000u) != 0u ? static_cast<int32_t>(wBits & 0x7FFFFFFFu) : 0x007FFFFF;
+            auto exceeds = [limit](float value, uint32_t signMask) {
+                uint32_t bits;
+                std::memcpy(&bits, &value, 4);
+                bits ^= signMask;
+                int32_t ordered;
+                std::memcpy(&ordered, &bits, 4);
+                return ordered > limit;
+            };
+            uint32_t flags = 0u;
+            for (int c = 0; c < 3; ++c)
+            {
+                if (exceeds(r.vf[fs][c], 0x00000000u))
+                    flags |= 1u << (2 * c);
+                if (exceeds(r.vf[fs][c], 0x80000000u))
+                    flags |= 2u << (2 * c);
+            }
+            clip = ((clip << 6) | flags) & 0xFFFFFFu;
+        }
+        int16_t fcand(uint32_t mask) const { return (clip & mask) != 0u ? 1 : 0; }
+        static float maxSigned(bool negative) { return negative ? -std::numeric_limits<float>::max() : std::numeric_limits<float>::max(); }
+        void div(int fs, int fsf, int ft, int ftf)
+        {
+            const float num = vu1fast::operand(r.vf[fs][fsf]), den = vu1fast::operand(r.vf[ft][ftf]);
+            q = vu1fast::result(den == 0.0f ? maxSigned(std::signbit(num) != std::signbit(den)) : num / den);
+        }
+        void sqrtQ(int ft, int ftf) { q = vu1fast::result(std::sqrt(std::fabs(vu1fast::operand(r.vf[ft][ftf])))); }
+        void rsqrt(int fs, int fsf, int ft, int ftf)
+        {
+            const float num = vu1fast::operand(r.vf[fs][fsf]), den = std::sqrt(std::fabs(vu1fast::operand(r.vf[ft][ftf])));
+            q = vu1fast::result(den != 0.0f ? num / den : maxSigned(std::signbit(num)));
+        }
+        vu1v::V qv() const { return splat(vu1fast::operand(q)); }
+        void move(int dst, int src) { std::memcpy(r.vf[dst], r.vf[src], 16); }
+
+        // 0x000..0x018: the exits (vi1 = 0 / 1)
+        void exit(int16_t vi1) { r.vi[1] = vi1; }
+
+        // the fixed-point inputs (0x020..0x060 / 0x3A0..0x3E0): vf17.xyz in 1/4096, the rest in 1/128
+        void convertInputs()
+        {
+            itof0(17), itof0(14), itof0(15), itof0(16);                       // ITOF0 | LOI 1/4096
+            i = vu1fast::fromBits(0x397FFFD5u);
+            store<0x7u>(r.vf[17], mul(vf(17), splat(vu1fast::operand(i)))); // MULi.xyz vf17 (I = 1/4096) | LOI 1/128
+            i = 0.0078125f;
+            const vu1v::V i128 = splat(i);
+            store<0x8u>(r.vf[17], mul(vf(17), i128));                       // MULi.w vf17
+            store<0xFu>(r.vf[14], mul(vf(14), i128));
+            store<0xFu>(r.vf[15], mul(vf(15), i128));
+            store<0xFu>(r.vf[16], mul(vf(16), i128));
+        }
+
+        // 0x228: the point of segment vf14 + t * vf15 nearest to vf12 (clamped to the segment) -> vf16.xyz, the
+        // squared distance -> vf16.w
+        void nearestOnSegment()
+        {
+            store<0x7u>(r.vf[20], sub(vf(12), vf(14)));                     // 0228 SUB vf20
+            store<0x7u>(r.vf[21], mul(vf(15), vf(15)));                     // 0230 MUL vf21
+            store<0x7u>(r.acc, add(vf(14), vf(15)));                        // 0238 ADDA
+            store<0x7u>(r.vf[25], fused<0x7u, true>(acc(), vf(12), lane(0, 3))); // 0240 MSUBw vf25
+            store<0x7u>(r.vf[22], mul(vf(20), vf(20)));                     // 0248 MUL vf22
+            store<0x7u>(r.vf[23], mul(vf(20), vf(15)));                     // 0250 MUL vf23
+            dotW(21, 21);                                                   // 0258..0268
+            dotW(23, 23);                                                   // 0270..0280
+            const uint16_t mac0280 = signs(23, 0x8u);
+            dotW(22, 22);                                                   // 0288..0298 | IADDIU vi8, 16
+            r.vi[8] = 16;
+            store<0x7u>(r.vf[25], mul(vf(25), vf(25)));                     // 02a0 MUL vf25 | FMAND vi8 (flags of 0280)
+            r.vi[8] = static_cast<int16_t>(r.vi[8] & mac0280);
+            div(23, 3, 21, 3);                                              // 02a8 DIV Q, vf23.w, vf21.w
+            if (r.vi[8] != 0)                                               // 02b0 IBNE vi0, vi8 -> 0350: t < 0
+            {
+                store<0x7u>(r.vf[16], add(vf(0), vf(14)));                  // 0350 ADD vf16 = start
+                store<0x8u>(r.vf[16], mul(vf(0), lane(22, 3)));             // 0358 MUL.w vf16.w
+                return;                                                     // 0360 JR vi15
+            }
+            store<0x7u>(r.acc, add(vf(0), vf(14)));                         // 02c0 ADDA
+            store<0x7u>(r.vf[16], fused<0x7u, false>(acc(), vf(15), qv())); // 02c8 MADDq vf16 | WAITQ
+            store<0x1u>(r.vf[24], add(vf(0), qv()));                        // 02d0 ADDq.x vf24
+            store<0x7u>(r.vf[26], sub(vf(16), vf(12)));                     // 02e8 SUB vf26
+            clipW(24, 0);                                                   // 02f0 CLIPw vf24 vs 1
+            store<0x7u>(r.vf[26], mul(vf(26), vf(26)));                     // 0308 MUL vf26
+            r.vi[1] = fcand(0x1u);                                          // 0310 FCAND vi1, 1: t > 1
+            if (r.vi[1] != 0)                                               // 0318 IBNE vi0, vi1 -> 0370
+            {
+                dotW(16, 25);                                               // 0370..0380 vf16.w = |end - centre|^2
+                store<0x7u>(r.vf[16], add(vf(14), vf(15)));                 // 0388 ADD vf16 = end
+                return;                                                     // 0390 JR vi15
+            }
+            dotW(16, 26);                                                   // 0328..0338
+        }                                                                   // 0340 JR vi15
+    };
+
+    // VU0 0x020 (collision overlay): segment vf17 (start, w = ?) .. vf13 against the triangle vf14 / vf15 / vf16 (fixed
+    // point, converted here). vi1 = 1 when it crosses, with the crossing in vf1 and the segment's direction in vf2.
+    void segmentTriangleFrom0068(CollisionVu &v, R5900Context *ctx);
+
+    void segmentTriangle(R5900Context *ctx, uint8_t *, uint32_t)
+    {
+        CollisionVu v(ctx);
+        v.convertInputs();                                                  // 0020..0060
+        segmentTriangleFrom0068(v, ctx);
+    }
+
+    // VU0 0x068: the same test entered after the conversion (inputs already floats; 5.8k calls / 5 s while driving)
+    void segmentTriangleFloat(R5900Context *ctx, uint8_t *, uint32_t)
+    {
+        CollisionVu v(ctx);
+        segmentTriangleFrom0068(v, ctx);
+    }
+
+    void segmentTriangleFrom0068(CollisionVu &v, R5900Context *ctx)
+    {
+        Vu0Regs &r = v.r;
+        using CV = CollisionVu;
+        store<0x7u>(r.vf[10], CV::mul(v.vf(17), v.vf(12)));                 // 0068 MUL vf10 | LOI 0.5
+        v.i = 0.5f;
+        store<0x7u>(r.vf[11], CV::mul(v.vf(17), v.vf(13)));                 // 0070 MUL vf11
+        store<0x7u>(r.vf[2], CV::sub(v.vf(13), v.vf(12)));                  // 0078 SUB vf2
+        store<0x7u>(r.vf[17], CV::add(v.vf(17), v.vf(0)));                  // 0080 ADD vf17 (sets its sign flags)
+        const uint16_t mac0080 = v.signs(17, 0x7u);
+        store<0x8u>(r.vf[3], CV::mul(v.vf(0), splat(v.i)));                 // 0088 MULi.w vf3
+        store<0x8u>(r.acc, CV::mul(v.vf(0), v.lane(10, 0)));                // 0090 MULAx.w
+        store<0x8u>(r.acc, fused<0x8u, false>(v.acc(), v.vf(0), v.lane(10, 1))); // 0098 MADDAy.w | IADDIU vi6, 224
+        r.vi[6] = 224;
+        store<0x8u>(r.vf[10], fused<0x8u, false>(v.acc(), v.vf(0), v.lane(10, 2))); // 00a0 MADDz.w vf10 | FMAND vi5
+        r.vi[5] = static_cast<int16_t>(r.vi[6] & mac0080);
+        v.dotW(11, 11);                                                     // 00a8..00b8
+        store<0x8u>(r.vf[9], CV::sub(v.vf(17), v.vf(10)));                  // 00c0 SUB.w vf9
+        const uint16_t mac00c0 = v.signs(9, 0x8u);
+        v.clipW(17, 3);                                                     // 00c8 CLIPw vf17 vs vf3.w
+        r.vi[2] = 16;                                                       // 00d0
+        store<0x8u>(r.acc, CV::sub(v.vf(17), v.vf(11)));                    // 00d8 SUBA.w
+        const uint16_t mac00d8 = v.accSigns(0x8u);
+        store<0x8u>(r.vf[8], CV::sub(v.vf(11), v.vf(10)));                  // 00e0 SUB.w vf8 | FMAND vi1 (flags of 00c0)
+        r.vi[1] = static_cast<int16_t>(r.vi[2] & mac00c0);
+        r.vi[2] = static_cast<int16_t>(r.vi[2] & mac00d8);                  // 00f8 FMAND vi2 (flags of 00d8)
+        if (r.vi[1] == r.vi[2])                                             // 0100 IBEQ vi1, vi2 -> 0000: both ends on one side
+            return v.exit(0), v.finish(ctx);
+        v.div(9, 3, 8, 3);                                                  // 0110 DIV Q, vf9.w, vf8.w
+        r.vi[1] = v.fcand(0x03u);                                           // 0118 FCAND
+        r.vi[2] = static_cast<int16_t>((r.vi[1] + 127) & 128);              // 0120..0130
+        r.vi[6] = 128;
+        r.vi[1] = v.fcand(0x0Cu);                                           // 0138 FCAND
+        r.vi[3] = static_cast<int16_t>(r.vi[1] + 63);                       // 0140
+        store<0x7u>(r.acc, CV::mul(v.vf(12), v.lane(0, 3)));                // 0148 MULAw.xyz | IADDIU vi6, 64
+        r.vi[6] = 64;
+        store<0x7u>(r.vf[1], fused<0x7u, false>(v.acc(), v.vf(2), v.qv())); // 0150 MADDq vf1 | IAND vi3
+        r.vi[3] = static_cast<int16_t>(r.vi[3] & r.vi[6]);
+        store<0x8u>(r.vf[1], CV::mul(v.vf(0), v.lane(0, 0)));               // 0158 MULx.w vf1 | FCAND
+        r.vi[1] = v.fcand(0x30u);
+        store<0x1u>(r.vf[3], CV::add(v.vf(0), v.qv()));                     // 0160 ADDq.x vf3 | IADDIU vi4
+        r.vi[4] = static_cast<int16_t>(r.vi[1] + 31);
+        store<0x7u>(r.vf[5], CV::sub(v.vf(15), v.vf(14)));                  // 0168 | IADDIU vi6, 32
+        r.vi[6] = 32;
+        store<0x7u>(r.vf[8], CV::sub(v.vf(1), v.vf(14)));                   // 0170 | IAND vi4
+        r.vi[4] = static_cast<int16_t>(r.vi[4] & r.vi[6]);
+        store<0x7u>(r.vf[6], CV::sub(v.vf(16), v.vf(15)));                  // 0178 | IADD vi6, vi2, vi3
+        r.vi[6] = static_cast<int16_t>(r.vi[2] + r.vi[3]);
+        store<0x7u>(r.vf[9], CV::sub(v.vf(1), v.vf(15)));                   // 0180 | IADD vi6, vi6, vi4
+        r.vi[6] = static_cast<int16_t>(r.vi[6] + r.vi[4]);
+        store<0x7u>(r.vf[7], CV::sub(v.vf(14), v.vf(16)));                  // 0188
+        store<0x7u>(r.vf[10], CV::sub(v.vf(1), v.vf(16)));                  // 0190
+        // the three edge cross products (OPMULA / OPMSUB): their sign flags say on which side of each edge vf1 is
+        uint16_t mac[3];
+        for (int e = 0; e < 3; ++e)                                         // 0198..01c0
+        {
+            const int a = 8 + e, b = 5 + e;
+            store<0x7u>(r.acc, CV::mul(CV::yzx(v.vf(a)), CV::zxy(v.vf(b))));
+            store<0x7u>(r.vf[18 + e], fused<0x7u, true>(v.acc(), CV::yzx(v.vf(b)), CV::zxy(v.vf(a))));
+            mac[e] = v.signs(18 + e, 0x7u);
+        }
+        r.vi[2] = static_cast<int16_t>(r.vi[6] & mac[0]);                   // 01c0 FMAND (flags of 01a0)
+        r.vi[3] = static_cast<int16_t>(r.vi[6] & mac[1]);                   // 01d0 FMAND (flags of 01b0)
+        r.vi[4] = static_cast<int16_t>(r.vi[6] & mac[2]);                   // 01e0 FMAND (flags of 01c0)
+        if (r.vi[3] != r.vi[2] || r.vi[4] != r.vi[2])                       // 01f0 / 0200 IBNE -> 0000
+            return v.exit(0), v.finish(ctx);
+        store<0x7u>(r.vf[2], CV::mul(v.vf(17), v.lane(0, 3)));              // 0210 MULw vf2 | IADDIU vi1, 1
+        r.vi[1] = 1;
+        v.finish(ctx);
+    }
+
+    // VU0 0x3A0 (collision overlay): sphere vf12 (centre, w = radius) against the triangle vf14 / vf15 / vf16 with
+    // normal vf17 (fixed point). vi1 = 1 when they touch, with the contact point in vf1 and the push-out direction /
+    // depth in vf2 / vf3.
+    void sphereTriangle(R5900Context *ctx, uint8_t *, uint32_t)
+    {
+        CollisionVu v(ctx);
+        Vu0Regs &r = v.r;
+        using CV = CollisionVu;
+        v.convertInputs();                                                  // 03a0..03e0
+        store<0x7u>(r.vf[2], CV::mul(v.vf(12), v.vf(17)));                  // 03e8 MUL vf2 | LOI 0.1
+        v.i = vu1fast::fromBits(0x3DCCCCCDu);
+        store<0x7u>(r.vf[17], CV::add(v.vf(17), v.vf(0)));                  // 03f0 ADD vf17 (sets its sign flags)
+        const uint16_t mac03f0 = v.signs(17, 0x7u);
+        store<0x1u>(r.vf[13], CV::add(v.vf(0), v.lane(12, 3)));             // 03f8 ADDw.x vf13 = radius
+        store<0x8u>(r.acc, CV::mul(v.vf(0), v.lane(2, 0)));                 // 0408 MULAx.w | IADDIU vi6, 224
+        r.vi[6] = 224;
+        store<0x8u>(r.acc, fused<0x8u, false>(v.acc(), v.vf(0), v.lane(2, 1))); // 0410 MADDAy.w | FMAND vi5 (03f0)
+        r.vi[5] = static_cast<int16_t>(r.vi[6] & mac03f0);
+        store<0x8u>(r.acc, fused<0x8u, false>(v.acc(), v.vf(0), v.lane(2, 2))); // 0418 MADDAz.w
+        store<0x8u>(r.vf[2], fused<0x8u, true>(v.acc(), v.vf(0), v.vf(17))); // 0420 MSUB.w vf2: signed distance
+        v.move(4, 3);                                                       // 0428 MOVE vf4, vf3 (before the upper)
+        store<0x8u>(r.vf[3], CV::mul(v.vf(0), splat(vu1fast::operand(v.i)))); // 0428 MULi.w vf3 = 0.1
+        v.clipW(13, 2);                                                     // 0440 CLIPw vf13 vs vf2.w
+        const uint32_t clip0440 = v.clip;
+        v.clipW(17, 3);                                                     // 0448 CLIPw vf17 vs 0.1
+        store<0x7u>(r.acc, CV::mul(v.vf(12), v.lane(0, 3)));                // 0450 MULAw.xyz | IADDIU vi7, 0
+        r.vi[7] = 0;
+        store<0x7u>(r.vf[1], fused<0x7u, true>(v.acc(), v.vf(17), v.lane(2, 3))); // 0458 MSUBw vf1: centre on the plane
+        store<0x8u>(r.vf[1], CV::mul(v.vf(0), v.lane(0, 0)));               // 0460 MULx.w vf1 | FCAND (sees 0440 only)
+        r.vi[1] = (clip0440 & 0x3u) != 0u ? 1 : 0;
+        store<0x8u>(r.vf[2], vu1v::abs(v.vf(2)));                           // 0468 ABS.w vf2 | IBEQ vi0, vi1 -> 0000
+        if (r.vi[1] == 0)
+            return v.exit(0), v.finish(ctx);
+        r.vi[1] = v.fcand(0x03u);                                           // 0478 FCAND
+        store<0x7u>(r.vf[2], CV::sub(v.vf(12), v.vf(1)));                   // 0480 | IADDIU vi2
+        r.vi[2] = static_cast<int16_t>(r.vi[1] + 127);
+        r.vi[6] = 128;                                                      // 0488
+        store<0x7u>(r.vf[5], CV::sub(v.vf(15), v.vf(14)));                  // 0490 | IAND vi2
+        r.vi[2] = static_cast<int16_t>(r.vi[2] & r.vi[6]);
+        store<0x7u>(r.vf[8], CV::sub(v.vf(1), v.vf(14)));                   // 0498 | FCAND
+        r.vi[1] = v.fcand(0x0Cu);
+        store<0x7u>(r.vf[6], CV::sub(v.vf(16), v.vf(15)));                  // 04a0 | IADDIU vi3
+        r.vi[3] = static_cast<int16_t>(r.vi[1] + 63);
+        store<0x7u>(r.vf[9], CV::sub(v.vf(1), v.vf(15)));                   // 04a8 | IADDIU vi6, 64
+        r.vi[6] = 64;
+        store<0x7u>(r.vf[7], CV::sub(v.vf(14), v.vf(16)));                  // 04b0 | IAND vi3
+        r.vi[3] = static_cast<int16_t>(r.vi[3] & r.vi[6]);
+        store<0x7u>(r.vf[10], CV::sub(v.vf(1), v.vf(16)));                  // 04b8 | FCAND
+        r.vi[1] = v.fcand(0x30u);
+        store<0x7u>(r.vf[3], CV::mul(v.vf(2), v.vf(2)));                    // 04c0 MUL vf3 | IADDIU vi4
+        r.vi[4] = static_cast<int16_t>(r.vi[1] + 31);
+        uint16_t mac[3];
+        for (int e = 0; e < 3; ++e)                                         // 04c8..04f0 OPMULA / OPMSUB
+        {
+            const int a = 8 + e, b = 5 + e;
+            store<0x7u>(r.acc, CV::mul(CV::yzx(v.vf(a)), CV::zxy(v.vf(b))));
+            if (e == 0)
+                r.vi[6] = 32;                                               // 04c8 IADDIU vi6, 32
+            store<0x7u>(r.vf[18 + e], fused<0x7u, true>(v.acc(), CV::yzx(v.vf(b)), CV::zxy(v.vf(a))));
+            mac[e] = v.signs(18 + e, 0x7u);
+            if (e == 0)
+                r.vi[4] = static_cast<int16_t>(r.vi[4] & r.vi[6]);          // 04d0 IAND vi4
+            if (e == 1)
+                r.vi[6] = static_cast<int16_t>(r.vi[2] + r.vi[3]);          // 04e0 IADD vi6
+        }
+        r.vi[6] = static_cast<int16_t>(r.vi[6] + r.vi[4]);                  // 04e8 IADD vi6
+        r.vi[2] = static_cast<int16_t>(r.vi[6] & mac[0]);                   // 04f0 FMAND (04d0)
+        store<0x8u>(r.acc, CV::mul(v.vf(0), v.lane(3, 0)));                 // 04f8 MULAx.w | IAND vi5
+        r.vi[5] = static_cast<int16_t>(r.vi[5] & r.vi[6]);
+        store<0x8u>(r.acc, fused<0x8u, false>(v.acc(), v.vf(0), v.lane(3, 1))); // 0500 MADDAy.w | FMAND vi3 (04e0)
+        r.vi[3] = static_cast<int16_t>(r.vi[6] & mac[1]);
+        store<0x8u>(r.vf[3], fused<0x8u, false>(v.acc(), v.vf(0), v.lane(3, 2))); // 0508 MADDz.w vf3 | IADDIU vi8, 3
+        r.vi[8] = 3;
+        r.vi[4] = static_cast<int16_t>(r.vi[6] & mac[2]);                   // 0510 FMAND vi4 (04f0)
+        v.rsqrt(0, 3, 3, 3);                                                // 0528 RSQRT Q (delay slot of 0520)
+        if (r.vi[2] == r.vi[5])                                             // 0520 IBNE vi2, vi5 -> 0538
+        {
+            store<0x7u>(r.vf[4], CV::add(v.vf(0), v.vf(16)));               // 0530 | IADDIU vi7, 1
+            ++r.vi[7];
+        }
+        if (r.vi[3] == r.vi[5])                                             // 0538 IBNE vi3, vi5 -> 0550
+        {
+            store<0x7u>(r.vf[4], CV::add(v.vf(0), v.vf(14)));               // 0548
+            ++r.vi[7];
+        }
+        if (r.vi[4] == r.vi[5])                                             // 0550 IBNE vi4, vi5 -> 0580
+        {
+            store<0x7u>(r.vf[4], CV::add(v.vf(0), v.vf(15)));               // 0560
+            ++r.vi[7];
+            if (r.vi[7] == r.vi[8])                                         // 0570 IBEQ vi7, vi8 -> 0720: inside all edges
+            {
+                store<0x1u>(r.vf[3], CV::add(v.vf(0), v.lane(2, 3)));       // 0720 ADDw.x vf3 = depth | WAITQ
+                store<0x7u>(r.vf[2], CV::mul(v.vf(2), v.qv()));             // 0728 MULq vf2
+                r.vi[1] = 1;                                                // 0730
+                return v.finish(ctx);
+            }
+        }
+        store<0x1u>(r.vf[13], CV::mul(v.vf(13), v.vf(13)));                 // 0580 MUL.x vf13 (radius^2) | IADDIU vi8, 2
+        r.vi[8] = 2;
+        store<0x7u>(r.vf[2], CV::mul(v.vf(2), v.qv()));                     // 0588 MULq vf2 | WAITQ
+        if (r.vi[7] == r.vi[8])                                             // 0590 IBNE vi7, vi8 -> 0648
+        {
+            // outside one edge: the nearest point of that edge (subroutine 0228), then 0740
+            if (r.vi[2] != r.vi[5])                                         // 05a0 IBEQ vi2, vi5 -> 05d8
+            {
+                v.move(15, 5);                                              // 05b0
+                r.vi[15] = 0x5C8 / 8;                                       // 05b8 BAL vi15, 0228
+            }
+            else if (r.vi[3] != r.vi[5])                                    // 05d8 IBEQ vi3, vi5 -> 0618
+            {
+                v.move(14, 15);                                             // 05e8
+                v.move(15, 6);                                              // 05f0
+                r.vi[15] = 0x608 / 8;                                       // 05f8 BAL
+            }
+            else
+            {
+                v.move(14, 16);                                             // 0618
+                v.move(15, 7);                                              // 0620
+                r.vi[15] = 0x638 / 8;                                       // 0628 BAL
+            }
+            v.nearestOnSegment();
+            v.clipW(13, 16);                                                // 0740 CLIPw vf13 vs vf16.w | SQRT Q
+            v.sqrtQ(16, 3);
+            store<0x7u>(r.vf[1], CV::add(v.vf(0), v.vf(16)));               // 0748 ADD vf1 = nearest point
+            store<0x7u>(r.vf[2], CV::sub(v.vf(12), v.vf(16)));              // 0750 SUB vf2
+            r.vi[1] = v.fcand(0x1u);                                        // 0760 FCAND vi1, 1: r^2 > d^2
+            store<0x1u>(r.vf[3], CV::add(v.vf(0), v.qv()));                 // 0768 ADDq.x vf3 = distance | WAITQ
+            if (r.vi[1] == 0)                                               // 0770 IBEQ vi0, vi1 -> 0000
+                return v.exit(0), v.finish(ctx);
+            v.div(0, 3, 3, 0);                                              // 0788 DIV Q = 1 / distance
+            store<0x7u>(r.vf[2], CV::mul(v.vf(2), v.qv()));                 // 0790 MULq vf2 | WAITQ
+            return v.finish(ctx);                                           // 0798 E (vi1 = 1 from 0760)
+        }
+        // outside two edges: the nearest corner vf4
+        store<0x7u>(r.vf[5], CV::sub(v.vf(4), v.vf(12)));                   // 0648 SUB vf5
+        store<0x7u>(r.vf[1], CV::add(v.vf(0), v.vf(4)));                    // 0650 ADD vf1 = corner
+        store<0x7u>(r.vf[2], CV::sub(v.vf(12), v.vf(4)));                   // 0658 SUB vf2
+        store<0x7u>(r.vf[5], CV::mul(v.vf(5), v.vf(5)));                    // 0668 MUL vf5
+        v.dotW(5, 5);                                                       // 0688..0698
+        v.clipW(13, 5);                                                     // 06b8 CLIPw vf13 vs vf5.w | SQRT Q
+        v.sqrtQ(5, 3);
+        r.vi[1] = v.fcand(0x1u);                                            // 06d8 FCAND vi1, 1
+        store<0x1u>(r.vf[3], CV::add(v.vf(0), v.qv()));                     // 06e0 ADDq.x vf3 | WAITQ
+        if (r.vi[1] == 0)                                                   // 06e8 IBEQ vi0, vi1 -> 0000
+            return v.exit(0), v.finish(ctx);
+        v.div(0, 3, 3, 0);                                                  // 0700 DIV Q = 1 / distance
+        store<0x7u>(r.vf[2], CV::mul(v.vf(2), v.qv()));                     // 0708 MULq vf2 | WAITQ
+        v.finish(ctx);                                                      // 0710 E
+    }
+
+    struct Registrar
+    {
+        Registrar()
+        {
+            // the collision overlay's code from 0x000 (exits, subroutine and both programs: 245 pairs)
+            ps2RegisterVu0NativeRange(0x0020u, 0x0000u, 0x7A8u, 0xBD552AA3D758E079ull, &segmentTriangle,
+                                      "VU0 segment vs triangle (0x020)");
+            ps2RegisterVu0NativeRange(0x03A0u, 0x0000u, 0x7A8u, 0xBD552AA3D758E079ull, &sphereTriangle,
+                                      "VU0 sphere vs triangle (0x3A0)");
+            ps2RegisterVu0Native(0x0CF8u, 0x138u, 0x3679405981306074ull, &boxClip, "VU0 sector box clip (0x0CF8)");
+            ps2RegisterVu0Native(0x0EB8u, 0x0F0u, 0xEA4DCB2F62C1EC30ull, &matrixTimes3, "VU0 3x matrix product (0x0EB8)");
+            // 2026-10-24: the rest that ran interpreted while driving (PS2X_TRACE_VU0; ~5% of the game thread)
+            ps2RegisterVu0NativeRange(0x0068u, 0x0000u, 0x7A8u, 0xBD552AA3D758E079ull, &segmentTriangleFloat,
+                                      "VU0 segment vs triangle, float inputs (0x068)");
+            ps2RegisterVu0Native(0x0C10u, 0x0D8u, 0x29291AE3B92E1ED5ull, &sphereClip, "VU0 sphere vs three plane sets (0x0C10)");
+            ps2RegisterVu0Native(0x0C00u, 0x0E8u, 0x30FA020141BEE303ull, &sphereClipFirst, "VU0 sphere vs three plane sets (0x0C00)");
+            ps2RegisterVu0Native(0x0E98u, 0x110u, 0xD8B903EF47C24DF7ull, &matrixTimes3First, "VU0 3x matrix product (0x0E98)");
+            ps2RegisterVu0Native(0x0E30u, 0x068u, 0x0EAEDF438E869B5Bull, &storeTwelve, "VU0 store vf1..vf12 (0x0E30)");
+        }
+    } registrar;
+}

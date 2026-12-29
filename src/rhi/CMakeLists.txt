@@ -1,0 +1,51 @@
+# Render hardware interface (rhi.h) and its backends. Only rhi/d3d11 sees D3D11 / DXGI, only rhi/vulkan sees Vulkan,
+# only rhi/metal sees Metal (macOS, its only one).
+# D3D11: Windows (its default). Vulkan: Linux (the only one there), opt-in on Windows to compare with D3D11 on the same
+# machine. The null backend (LCS_RHI=null) is always there: no GPU work, for bring-up and tests of the CPU side.
+include(FetchContent)
+
+if(WIN32 OR APPLE)  # macOS draws with Metal (rhi/metal, docs/MACOS.md)
+    set(_lcs_vulkan_default OFF)
+else()
+    set(_lcs_vulkan_default ON)
+endif()
+option(LCS_RHI_VULKAN "Build the Vulkan RHI backend" ${_lcs_vulkan_default})
+# lcs-recomp is Linux only: the D3D11 and Metal backends were left out
+set(LCS_RHI_D3D11 OFF CACHE INTERNAL "")
+set(LCS_RHI_METAL OFF CACHE INTERNAL "")
+
+add_library(lcs_rhi STATIC rhi.cpp null/rhi_null.cpp)
+target_include_directories(lcs_rhi PUBLIC "${CMAKE_SOURCE_DIR}/src" PRIVATE "${LCS_IMGUI_BACKENDS_DIR}")
+target_link_libraries(lcs_rhi PUBLIC imgui)
+
+if(LCS_RHI_VULKAN)
+    # Headers, loader (volk: no link against libvulkan, no SDK needed) and allocator, all from source
+    FetchContent_Declare(
+        VulkanHeaders
+        GIT_REPOSITORY "https://github.com/KhronosGroup/Vulkan-Headers.git"
+        GIT_TAG "vulkan-sdk-1.4.350.1"
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_Declare(
+        volk
+        GIT_REPOSITORY "https://github.com/zeux/volk.git"
+        GIT_TAG "vulkan-sdk-1.4.350.1"
+        GIT_SHALLOW TRUE
+        SOURCE_SUBDIR "no-cmake" # sources only: volk.c is built into lcs_rhi below
+    )
+    FetchContent_Declare(
+        VulkanMemoryAllocator
+        GIT_REPOSITORY "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git"
+        GIT_TAG "v3.3.0"
+        GIT_SHALLOW TRUE
+        SOURCE_SUBDIR "no-cmake" # header only
+    )
+    FetchContent_MakeAvailable(VulkanHeaders volk VulkanMemoryAllocator)
+
+    # Dear ImGui is drawn through the RHI (render/ui_renderer.cpp); the window's surface comes from the platform layer
+    # (rhi::VulkanWindow)
+    target_sources(lcs_rhi PRIVATE vulkan/rhi_vulkan.cpp "${volk_SOURCE_DIR}/volk.c")
+    target_include_directories(lcs_rhi PRIVATE "${volk_SOURCE_DIR}" "${vulkanmemoryallocator_SOURCE_DIR}/include")
+    target_compile_definitions(lcs_rhi PUBLIC LCS_HAVE_VULKAN=1 PRIVATE VK_NO_PROTOTYPES)
+    target_link_libraries(lcs_rhi PRIVATE Vulkan::Headers ${CMAKE_DL_LIBS})
+endif()

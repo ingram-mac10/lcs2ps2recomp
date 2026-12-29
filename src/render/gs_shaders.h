@@ -1,0 +1,41 @@
+// Compiled shaders of the presenter (shaders/present.hlsl) and the HW GS renderer (shaders/gs_draw.hlsl,
+// shaders/gs_util.hlsl) for an RHI backend.
+#pragma once
+
+#include "rhi/rhi.h"
+
+namespace render
+{
+    struct GsShaders
+    {
+        rhi::ShaderCode drawVS;
+        rhi::ShaderCode worldVS;      // native world draws
+        rhi::ShaderCode litVS;        // native lit / skinned models
+        static constexpr int kSampleModes = 7;
+        // [SAMPLE_MODE][dual]: the GS pixel shader built for one way of reading the texture (gs_draw.hlsl; 0: every way,
+        // chosen per draw); dual: + the blend factor as the second output (Src1Alpha blending)
+        rhi::ShaderCode drawPS[kSampleModes][2];
+        rhi::ShaderCode quadVS;
+        rhi::ShaderCode blitPS;
+        rhi::ShaderCode fillColorPS;
+        rhi::ShaderCode fillDepthPS;
+        rhi::ShaderCode presentVS;    // the window's picture (render/presenter.cpp)
+        rhi::ShaderCode presentPS;
+        rhi::ShaderCode uiVS;         // Dear ImGui through the RHI (render/ui_renderer.cpp)
+        rhi::ShaderCode uiPS;
+        // drawPS without the depth output (SHADER_DEPTH=0): the rasterised depth, early depth rejection on
+        rhi::ShaderCode drawPSNoDepth[kSampleModes][2];
+        // ps_fast [SCREEN][SAMPLE_MODE][dual][ALPHA_TEST; SCREEN 1: ANY_SCALE, SAMPLE_MODE 5: PLAIN]; empty where there is
+        // none (drawPSNoDepth)
+        rhi::ShaderCode fastPS[2][8][2][2];
+        // ps_fast SAMPLE_MODE 5 without the texture's alpha: not blended; dual; dual with the alpha test
+        rhi::ShaderCode fastSolidPS[3];
+        // the reflection map's filtered copy at the map's own size (gs_draw.hlsl fastFiltered)
+        rhi::ShaderCode mapCoordinatePS[2]; // U, V
+        rhi::ShaderCode mapFilterPS;
+        rhi::ShaderCode mapSpreadPS;
+    };
+
+    // The backend's shaders (empty for the null backend, which never runs them).
+    const GsShaders &gsShaders(rhi::Backend backend);
+}
