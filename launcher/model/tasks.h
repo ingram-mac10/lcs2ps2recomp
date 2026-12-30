@@ -62,6 +62,10 @@ namespace launcher
 
         // the repository (where tools/build.py is) and its build folder
         std::filesystem::path root, build;
+        // started from the AppImage (tools/release.py): the source inside the read-only image. root is then the folder it
+        // is copied to, where the game is built ($XDG_DATA_HOME/lcs2ps2recomp/install, LCS_INSTALL_DIR); empty otherwise
+        std::filesystem::path payload;
+        bool installing() const { return task && task->kind == "install" && !task->finished; }
         std::vector<std::string> python; // the interpreter
         std::string pythonText;
         std::string sourceVersion;        // VERSION, or the clone's commit

@@ -1,99 +1,242 @@
-# lcs-recomp
+# lcs2ps2recomp
 
-An early-stage, Linux-only static recompilation of the PS2 version of GTA: Liberty City Stories. **Early
-and incomplete**: the first mission can be finished, saved and loaded again; nothing after it is tested.
+Play the PS2 version of **GTA: Liberty City Stories** as a native Linux program. It reads your own disc image, turns the
+game's code into a program for your PC, and builds it there.
 
-The launcher does everything from your disc on: `python3 tools/build.py --launcher`, then `./LCSLauncher`
-([docs/LAUNCHER.md](docs/LAUNCHER.md)). Without it: [Build by hand](#build-by-hand). F2 (or Back + Start
-held on a gamepad) opens the settings: window, resolution (1x to 8x), aspect ratio (4:3 to 32:9), HUD
-placement, anti-aliasing, texture filtering, 30 or 60 pictures a second, volumes, controls. Alt+Enter is full screen.
-F5 (or Back + RB) opens the trainer, F6 (or Back + LB) its free camera ([docs/TRAINER.md](docs/TRAINER.md)); nothing in it is on when the game starts.
-The city, cars and people are drawn without the VU1; `PS2X_HLE=0` or the settings switch back (docs/game-internals.md). The mouse
-turns the camera, WASD move and drive, Escape is the pause menu, F3 shows the speed; a gamepad works as a DualShock 2. All
-defaults: [docs/CONTROLS.md](docs/CONTROLS.md).
+**Early version.** The game starts, plays, saves and loads, but only the first mission has been tested to its end.
 
-You need your own disc. This repository holds no game code or data, and `.gitignore` blocks ISOs, executables, IOP
-modules, generated C++, disassembly and extracted assets. Never commit any of them.
+**You need your own disc.** This project holds no game code, music or pictures, and nobody here can give you the game.
 
-## Target disc
+- [What you need](#what-you-need)
+- [Easiest: the AppImage](#easiest-the-appimage)
+- [Build from source](#build-from-source)
+- [Where your game and saves are](#where-your-game-and-saves-are)
+- [Update](#update)
+- [Controls](#controls)
+- [If something goes wrong](#if-something-goes-wrong)
+
+## What you need
 
 | | |
 |---|---|
-| Release | USA (NTSC), `SLUS_214.23`, version 1.01 |
-| Boot ELF | 2,994,708 bytes, SHA-1 `9b021b4c4e42087bb9b374709f26cf67744b75ab` |
-| Entry point | `0x001C6A60` |
-| Load segment | one, at `0x00100000`: `0x2D93C4` bytes in the file, `0x573168` in memory |
-| Symbols | none (section headers are present) |
+| **System** | 64-bit Linux: Debian 12, Ubuntu 22.04, Linux Mint 21, Fedora or Arch, or newer. Only Debian 13 has been tested. |
+| **Processor** | Intel or AMD with AVX2 (Intel since 2013, AMD Ryzen) |
+| **Graphics** | A card with a Vulkan 1.3 driver |
+| **Free space** | About 3 GB, besides the disc image |
+| **The game** | The **USA** disc, `SLUS_214.23`, version 1.01, as an `.iso` file. The European disc (`SLES_541.35`) does not work. |
 
-Check a disc with `python3 tools/lcs_disc.py check <iso>`. Other releases (Europe is `SLES_541.35`)
-have a different executable and are not supported.
+The launcher checks your disc image before it does anything with it, and tells you if it is the wrong one.
 
-## Layout
+## Easiest: the AppImage
 
-| Path | What |
-|---|---|
-| `third_party/PS2Recomp` | The recompiler and PS2 runtime, with local changes (`docs/PS2RECOMP_PATCHES.md`) |
-| `src/` | Host side: Vulkan and null render backends, SDL3 platform layer, movies, sound, settings, debugging |
-| `launcher/` | The launcher, a program of its own (`docs/LAUNCHER.md`) |
-| `tools/` | Python tools. `lcs_disc.py` reads the disc; the analysis and recompile scripts target LCS |
-| `game/lcs/` | Function map and recompiler config for LCS (addresses only); `overrides.toml` is the hand-made part |
-| `docs/game-internals.md` | What is known about the executable, and how it was found |
+An AppImage is one file that holds the whole launcher. There is nothing to install for the launcher itself.
 
-## Build by hand
+1. Download the file that ends in `.AppImage` from the
+   [releases page](https://github.com/ingram-mac10/lcs2ps2recomp/releases).
+2. Allow it to run: right-click the file, **Properties**, then allow it to run as a program. Or in a terminal, in the
+   folder with the file:
 
-Needs Linux on x86-64 with AVX2, Python 3, CMake, Ninja and clang / lld 19 or newer; `tools/build.py` names what is missing. SDL,
-Dear ImGui and the Vulkan headers are fetched by CMake. A build takes about 3 GB of disk.
+   ```bash
+   chmod +x lcs2ps2recomp-*.AppImage
+   ```
+3. Double-click it, or:
+
+   ```bash
+   ./lcs2ps2recomp-*.AppImage
+   ```
+4. The launcher leads you through four steps:
+   - **Folder**: shows where the game will be built.
+   - **Disc**: choose your `.iso`. It finds the file itself if it is next to the AppImage or in Downloads.
+   - **Build tools**: your PC needs a compiler and some packages to build the game. The launcher lists what is missing, and can
+     install it or show you the command.
+   - **Game**: builds the game. About 6 minutes on a fast 8-core PC, longer on others.
+5. Press **Play**.
+
+You build only once. After that, start the AppImage and press **Play**.
+
+## Build from source
+
+For people who would rather use a terminal, or want to change something. Every line can be copied as it is.
+
+### 1. Install the packages
+
+**Debian 12 or 13, Ubuntu 24.04 or newer, Linux Mint 22**
 
 ```bash
-python3 tools/build.py --recompile "/path/to/your.iso" --opt lto --install   # disc -> C++ -> play/lcs
+sudo apt install git python3 cmake ninja-build pkg-config g++ clang-19 lld-19 llvm-19 \
+  libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev \
+  libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev \
+  libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev \
+  libvulkan-dev libfreetype-dev libfontconfig-dev mesa-vulkan-drivers
+```
+
+On Debian 12, use the AppImage for the launcher or [build without it](#4-or-build-without-the-launcher): its
+`wayland-protocols` is too old to build the launcher. Ubuntu 22.04 and Mint 21 have no new enough clang: use the AppImage, which
+can add the compiler's own package source for you.
+
+**Fedora**
+
+```bash
+sudo dnf install git python3 cmake ninja-build pkgconf-pkg-config gcc-c++ clang lld llvm \
+  libX11-devel libXext-devel libXrandr-devel libXcursor-devel libXi-devel libXfixes-devel libXScrnSaver-devel \
+  wayland-devel wayland-protocols-devel libxkbcommon-devel libdecor-devel \
+  pipewire-devel pulseaudio-libs-devel alsa-lib-devel systemd-devel dbus-devel \
+  vulkan-headers vulkan-loader-devel freetype-devel fontconfig-devel mesa-vulkan-drivers
+```
+
+**Arch**
+
+```bash
+sudo pacman -S --needed git python cmake ninja pkgconf gcc clang lld llvm \
+  libx11 libxext libxrandr libxcursor libxi libxfixes libxss \
+  wayland wayland-protocols libxkbcommon libdecor \
+  pipewire libpulse alsa-lib systemd-libs dbus \
+  vulkan-headers vulkan-icd-loader freetype2 fontconfig
+```
+
+On Arch, also install your card's Vulkan driver: `vulkan-radeon` (AMD), `vulkan-intel` (Intel) or `nvidia-utils` (NVIDIA). On the
+other systems, NVIDIA cards need NVIDIA's own driver.
+
+The package names were checked against each distribution's package list. The build itself was only tested on Debian 13, with
+clang 20.
+
+### 2. Download the source
+
+```bash
+git clone https://github.com/ingram-mac10/lcs2ps2recomp.git
+```
+
+```bash
+cd lcs2ps2recomp
+```
+
+All commands below are for this folder. To see whether a package is still missing:
+
+```bash
+python3 tools/build.py --check-deps
+```
+
+Two lines that say `all build dependencies found` mean that you have everything.
+
+### 3. Build and start the launcher
+
+This takes less than a minute:
+
+```bash
+python3 tools/build.py --launcher
+```
+
+```bash
+./LCSLauncher
+```
+
+Then go on with [step 4 of the AppImage](#easiest-the-appimage): the launcher is the same.
+
+### 4. Or build without the launcher
+
+Put the path of your own disc image in place of `/path/to/your.iso`, and keep the quotes.
+
+Check the disc:
+
+```bash
+python3 tools/lcs_disc.py check "/path/to/your.iso"
+```
+
+The right one gives `ok: GTA: Liberty City Stories - SLUS-21423 (USA, NTSC) v1.01`. Then build the game:
+
+```bash
+python3 tools/build.py --recompile "/path/to/your.iso" --opt lto --install
+```
+
+This also downloads five open-source libraries (SDL3, Dear ImGui, Vulkan headers, volk, VulkanMemoryAllocator). It takes about 6
+minutes on a fast 8-core PC. The last step, "linking", is the longest and can stand still for minutes: that is normal. Use
+`--opt none` instead of `--opt lto` for a quicker build and a slower game.
+
+Play:
+
+```bash
 ./play.sh "/path/to/your.iso"
 ```
 
-`--opt none` instead of `--opt lto` builds faster and plays slower. After a change to the source the same without
-`--recompile ...` is enough. The build before is kept: `./play.sh --previous` switches to it, and again to return. Saves go to
-`userdata/`.
+## Where your game and saves are
 
-The same with CMake alone:
+| | AppImage | Built from source |
+|---|---|---|
+| Everything | `~/.local/share/lcs2ps2recomp/install/` | the folder you cloned |
+| The game and its settings | `play/` in it | `play/` in it |
+| **Your saves** | `userdata/` in it | `userdata/` in it |
+| Copies of saves made in the launcher | `backups/` in it | `backups/` in it |
 
-```bash
-python3 tools/recompile.py "/path/to/your.iso"
-cmake -S . -B build/lto -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2X_LTO=THIN \
-  -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20
-cmake --build build/lto --target ps2EntryRunner
-./play.sh --update                  # build/lto -> play/lcs
-```
+Deleting that folder removes the game **and your saves**: copy `userdata/` somewhere else first. Your disc image is only read, and
+must stay where it is, because the game plays from it.
 
-## Recompile
+## Update
 
-```bash
-python3 tools/recompile.py ISO      # disc -> generated/ee
-python3 tools/compile_generated.py  # compiles it to objects, as a check; no program comes out
-```
+Your saves and settings stay in both cases. The game before is kept as `play/lcs.previous`.
 
-## Boot test
+- **AppImage**: download the new one and start it instead of the old one. Then choose **Update the build**.
+- **From source**, in the folder you cloned:
 
-```bash
-cmake -S . -B build/headless -G Ninja -DCMAKE_BUILD_TYPE=Release -DLCS_HEADLESS=ON -DLCS_BUILD_TOOLS=OFF -DPS2X_LTO=OFF \
-  -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20
-cmake --build build/headless --target ps2EntryRunner
-python3 tools/boot_test.py 60 --shots 30,55 --iso <your disc>  # log and pictures in build/run/
-```
+  ```bash
+  git pull
+  ```
 
-No window, sound or movies; the logo movies are skipped.
+  ```bash
+  python3 tools/build.py --launcher
+  ```
 
-## Speed test
+  Then start `./LCSLauncher` and choose **Update the build**. Without the launcher:
 
-```bash
-python3 tools/bench.py NAME --iso <your disc>   # hidden and silent; needs the build in build/windowed
-```
+  ```bash
+  python3 tools/build.py --recompile-if-needed --install
+  ```
 
-A new function map also needs Ghidra and the analyzer: see `docs/TOOLS.md`.
+## Controls
 
-## Left over from the imported build scripts
+| | Keyboard and mouse | Gamepad (Xbox names) |
+|---|---|---|
+| Walk, steer | W A S D | Left stick |
+| Look around | Mouse | Right stick |
+| Run, accelerate | Shift (W in a car) | A |
+| Jump, brake | Space (S brakes in a car) | X |
+| Get in or out | F | Y |
+| Attack | Left mouse button | B |
+| Target | Right mouse button | RB |
+| Pause menu | Escape | Start |
+| Settings: picture, sound, controls | F2 | Back + Start |
+| Trainer | F5 | Back + RB |
+| Free camera | F6 | Back + LB |
+| Full screen | Alt + Enter | |
 
-- `tools/build.py` still has Windows, macOS and `--opt pgo` paths; what they call is not here.
-- The Metal shader text (`src/render/shaders/compiled/msl`) and `tools/hlsl_msl.py` stay: the shader check hashes them.
-- Environment variables that began with `VCS_` begin with `LCS_`; the old names still work.
+Everything can be changed in the settings. All keys: [docs/CONTROLS.md](docs/CONTROLS.md). The trainer:
+[docs/TRAINER.md](docs/TRAINER.md).
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| Nothing happens when you double-click the AppImage | Allow it to run (step 2 above), then start it in a terminal: it says there what is wrong. |
+| `Cannot mount AppImage, please check your FUSE setup.` | Install your system's `fuse3` package, or start it with `--appimage-extract-and-run` at the end of the command. |
+| `Python 3.8 or newer wasn't found` | Install `python3` (Arch: `python`). |
+| `clang 19 or newer not found` | Install the packages from [step 1](#1-install-the-packages). On Ubuntu 22.04 and Mint 21 let the AppImage install them. |
+| `missing packages for the launcher (above)` | The lines above it name them and the command to install them. |
+| `... has no ... (wayland-protocols 1.32 or newer needed)` | Your system is too old to build the launcher: use the AppImage. |
+| `this is the European disc` or `this disc is SLES-54135 (Europe, PAL)` | That is the European disc. Only the USA disc works. |
+| `not a readable ISO image` | The file is damaged or no `.iso`. A `.chd` or `.cso` has to be turned back into an `.iso` first. |
+| `no disc image: pass your Liberty City Stories .iso` | Give the path of your `.iso`, in quotes. |
+| `The game is open: close it first.` | Close the game and build again: a game in use is never replaced. |
+| `Vulkan isn't installed (libvulkan.so.1 not found)` or `no GPU with Vulkan 1.3` | Install your card's Vulkan driver. Very old cards have none. |
+| The PC runs out of memory while building | Close other programs and build again: it goes on where it stopped. If it still fails, choose **Quick to build** in the launcher (`--opt none`). |
+| The game gets slow after a few minutes at 60 pictures a second | Often a laptop that got too hot. Go back to 30 in the settings (F2). |
+
+Still stuck? In the launcher, **Help** has the last logs, and a failed build offers **Make a report**: a zip with the logs, without
+game files or saves. Look through it before you share it: it can hold folder names from your PC. Then open an
+[issue](https://github.com/ingram-mac10/lcs2ps2recomp/issues).
+
+## Developers
+
+How it works, how to test and how to make a release: [docs/DEVELOPING.md](docs/DEVELOPING.md). Never commit an ISO, a game file or
+generated code.
 
 ## Credits and licence
 

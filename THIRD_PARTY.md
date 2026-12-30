@@ -1,6 +1,6 @@
 # Third-party code and notices
 
-lcs-recomp is licensed under the GNU General Public License, version 3 ([LICENSE](LICENSE)). It is a modified work: it
+lcs2ps2recomp is licensed under the GNU General Public License, version 3 ([LICENSE](LICENSE)). It is a modified work: it
 contains the code below, changed as stated. Each project's own copyright and licence notices stay where they are.
 
 ## gta-vcs-recomp (GPL-3.0)
@@ -13,6 +13,7 @@ contains the code below, changed as stated. Each project's own copyright and lic
 - 2026-12-28: direct drawing, controls, settings, 60 pictures a second, trainer and launcher fitted to this game; names that
   began with `vcs` begin with `lcs` (version 0.1.0)
 - 2026-12-29: another picture on the launcher's billboard
+- 2026-12-30: AppImage, with its files installed and its tools fitted to this project (version 0.1.1)
 
 The reasons are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
@@ -26,7 +27,7 @@ What comes from it, in whole or in part:
 - `src/ui/trainer_menu`: the look and the way it is used; the entries are for this game
 - `src/debug/memory_commands.cpp`: after its `src/debug/rig.cpp`
 - `launcher/`: its launcher, reduced to Linux
-- `tools/`: most scripts; `tools/iso9660.py` is the reader from its `tools/vcs_disc.py`
+- `tools/`: most scripts, `release.py` and `install_files.py` (its `update.py`) among them; `tools/iso9660.py` is the reader from its `tools/vcs_disc.py`
 - `CMakeLists.txt` files, `docs/PS2RECOMP_PATCHES.md`, the default controls in `docs/CONTROLS.md`
 - the changes to PS2Recomp marked `[gta-recomp]` (below)
 
@@ -60,4 +61,4 @@ at the top of the file.
 ## Libraries fetched for the build, not in this repository
 
 SDL (zlib), Dear ImGui (MIT), volk (MIT), Vulkan-Headers (Apache-2.0 / MIT), Vulkan Memory Allocator (MIT). Their licence
-files come with them, in `.tools/deps`.
+files come with them, in `.tools/deps`. The AppImage carries them, and its own runtime (MIT): `THIRD_PARTY_LICENSES.txt` in it.

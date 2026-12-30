@@ -285,7 +285,8 @@ namespace screens
 
     bool takesOver(const launcher::Task &t)
     {
-        return t.kind == "build" || t.kind == "tools" || t.kind == "report" || t.kind == "restore" || (t.finished && !t.ok() && !t.cancelled);
+        return t.kind == "build" || t.kind == "tools" || t.kind == "report" || t.kind == "restore" || t.kind == "install" ||
+               (t.finished && !t.ok() && !t.cancelled);
     }
 
     std::string duration(double seconds)

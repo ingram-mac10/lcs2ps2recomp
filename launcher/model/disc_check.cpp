@@ -103,6 +103,8 @@ namespace launcher
     std::vector<fs::path> discCandidates(const fs::path &root)
     {
         std::vector<fs::path> dirs = {root, root.parent_path()};
+        if (const char *image = std::getenv("APPIMAGE"); image && *image) // next to the AppImage
+            dirs.push_back(pathFrom(image).parent_path());
         for (Folder f : {Folder::Downloads, Folder::Desktop, Folder::Documents})
             if (fs::path p = knownFolder(f); !p.empty())
                 dirs.push_back(p);

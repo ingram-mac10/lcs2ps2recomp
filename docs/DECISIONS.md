@@ -161,3 +161,10 @@ was the simple way out. Instead the island below the camera is loaded, with a st
 own ground (docs/game-internals.md, "The free camera"). Checked on foot and in a car: neither moved in 20 s.
 
 A gamepad's Back reaches the game as Select only once it is let go, and only alone: with Back + LB the game's camera changed too.
+
+## The AppImage brings its libraries and an old glibc's launcher (2026-12-30)
+
+The libraries are inside, so a first build needs the internet only for the distribution's packages. The launcher links the C++ runtime
+in and replaces seven functions that are new in glibc or have a new version (`launcher/platform/linux/old_glibc.c`): it needs glibc 2.35 instead of 2.38, without an
+old system to build it on. The game itself is built on the player's PC and has no such limit. Saves stay in the install folder, next
+to the game, so that `play.sh` and the tools there work as in a clone.

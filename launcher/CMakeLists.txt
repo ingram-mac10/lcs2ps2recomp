@@ -113,7 +113,19 @@ target_link_libraries(LCSLauncher PRIVATE PkgConfig::LIBS ${CMAKE_DL_LIBS})
 target_compile_options(LCSLauncher PRIVATE -Wall -Wextra -Wno-missing-field-initializers -fvisibility=hidden)
 target_link_options(LCSLauncher PRIVATE $<$<CONFIG:Release>:-s> -Wl,--as-needed)
 
+# for the AppImage (tools/release.py): the C++ runtime linked in, and the few functions whose newest version would ask for a
+# new glibc taken in their old one
+option(LCS_PORTABLE "A launcher that also starts on older distributions" OFF)
+if(LCS_PORTABLE)
+    target_sources(LCSLauncher PRIVATE platform/linux/old_glibc.c)
+    target_link_options(LCSLauncher PRIVATE -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL
+        -Wl,--wrap=fmod,--wrap=fmodf,--wrap=hypotf,--wrap=__isoc23_strtol,--wrap=__isoc23_strtoul
+        -Wl,--wrap=__isoc23_sscanf,--wrap=arc4random)
+endif()
+
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LCS_ROOT}/VERSION")
 file(STRINGS "${LCS_ROOT}/VERSION" LCS_VERSION LIMIT_COUNT 1)
 file(CONFIGURE OUTPUT "${GEN}/launcher_version.h" CONTENT "#define LCS_VERSION_TEXT \"${LCS_VERSION}\"\n")
-set_target_properties(LCSLauncher PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${LCS_ROOT}")
+if(NOT LCS_PORTABLE)
+    set_target_properties(LCSLauncher PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${LCS_ROOT}")
+endif()

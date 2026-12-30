@@ -89,6 +89,8 @@ namespace launcher
             {"illegal_instruction", {"A program used an instruction this processor doesn't have",
                                      "It was built for a newer processor. Build again: the build is set up for this "
                                      "PC's processor."}},
+            {"install_failed", {"The game's files could not be put in place",
+                                "Check the free space and that the folder can be written to, then start the launcher again."}},
             {"python_failed", {"A tool could not run", "Python stopped with an error: open the log."}},
             {"game_running", {"The game is open", "Close it first: it keeps the memory card open."}},
             {"no_card", {"No saves yet", "The game hasn't saved anything so far."}},
@@ -104,6 +106,16 @@ namespace launcher
 
     bool App::init(std::string &error)
     {
+        // the AppImage: the source is in the image next to the launcher (usr/bin -> usr/share), and the game is built in a
+        // folder of its own
+        if (const fs::path files = exePath().parent_path().parent_path() / "share" / "lcs2ps2recomp" / "release";
+            fs::is_regular_file(files / "RELEASE.json"))
+        {
+            payload = files;
+            std::error_code ec;
+            const char *dir = std::getenv("LCS_INSTALL_DIR");
+            root = dir && *dir ? fs::absolute(pathFrom(dir), ec) : knownFolder(Folder::LocalAppData) / "lcs2ps2recomp" / "install";
+        }
         // the repository: the exe's folder (build.py --launcher puts it there), or one above it
         for (fs::path dir = exePath().parent_path(); root.empty() && !dir.empty(); dir = dir.parent_path())
         {
@@ -150,11 +162,27 @@ namespace launcher
         }
         if (python.empty())
         {
-            error = "Python 3 wasn't found. Install it: sudo apt install python3";
+            error = "Python 3.8 or newer wasn't found. Install your distribution's python3 package (Arch: python).";
             return false;
         }
         pythonText = python[0];
 
+        // the AppImage's files aren't in the folder yet, or are another version's: they go in place first (the image's
+        // own copy of the script; a task the window shows), then the folder opens
+        if (!payload.empty() && readFile(payload / "RELEASE.json") != readFile(root / "RELEASE.json"))
+        {
+            std::error_code ec;
+            fs::create_directories(root, ec);
+            if (ec)
+            {
+                error = "Could not create the game's folder " + pathText(root) + " (" + ec.message() + ")";
+                return false;
+            }
+            sourceVersion = trim(readFile(payload / "VERSION"));
+            runTool("install", "Putting the game's files in place",
+                    {toolPath(payload, "install_files.py"), "--from", pathText(payload), "--to", pathText(root)});
+            return true;
+        }
         loadFolder();
         return true;
     }
@@ -367,8 +395,17 @@ namespace launcher
         keepAwake(false);
         if (!t.cancelled && t.exitCode != 0 && t.errorCode.empty())
         {
-            t.errorCode = "python_failed";
+            t.errorCode = t.kind == "install" ? "install_failed" : "python_failed";
             t.errorMessage = t.title + " stopped (exit code " + std::to_string(t.exitCode) + ")";
+        }
+        if (t.kind == "install")
+        {
+            if (t.ok())
+            {
+                task.reset(); // the folder opens as if the files had always been there
+                loadFolder();
+            }
+            return; // failed: there is nothing to check yet
         }
         if (t.kind == "backup_list" && t.ok())
             backups = t.result["backups"];
@@ -391,6 +428,8 @@ namespace launcher
         task->startTime = m_now;
         std::vector<std::string> argv = python;
         argv.push_back("-I");
+        if (kind == "install")
+            argv.push_back("-B"); // it runs inside the image: no __pycache__
         argv.insert(argv.end(), args.begin(), args.end());
         Process::Options options;
         options.cwd = root;
@@ -560,7 +599,11 @@ namespace launcher
             error = "no Desktop folder";
             return false;
         }
-        return createShortcut(desktop / os::kShortcutName, exePath(), root,
+        // an AppImage starts from its own file, not from where it is mounted this time
+        fs::path target = exePath();
+        if (const char *image = std::getenv("APPIMAGE"); image && *image && !payload.empty())
+            target = pathFrom(image);
+        return createShortcut(desktop / os::kShortcutName, target, root,
                               "GTA: Liberty City Stories (PC port) - launcher", error);
     }
 

@@ -173,6 +173,12 @@ namespace screens
                         (platform::input.key(platform::kKeyEnter) && !ui::state.focusVisible && ui::inputAllowed());
             if (!t.errorLog.empty() && cut("Open the log", theme::icon::kDocument, ButtonStyle::Secondary))
                 launcher::openFile(app.root / launcher::pathFrom(t.errorLog));
+            if (t.kind == "install") // without its files the launcher can do nothing: this stays until it is closed
+            {
+                render::popOffset();
+                popReveal();
+                return;
+            }
             report = cut("Make a report", theme::icon::kBug, ButtonStyle::Ghost);
             close = cut(retry ? "Close" : "OK", 0, ButtonStyle::Ghost);
             render::popOffset();
@@ -270,7 +276,7 @@ namespace screens
             const char *logLabel = drawerOpen ? "Hide details" : "Show details";
             if (!failed && ui::button(logLabel, core::cutLeft(bar, ui::buttonWidth(logLabel, theme::icon::kList)), ButtonStyle::Ghost, theme::icon::kList))
                 shell.showLog = !shell.showLog;
-            if (!t.finished)
+            if (!t.finished && t.kind != "install") // a few seconds, and started again at the next start
             {
                 const char *cancel = t.cancelled ? "Stopping..." : "Cancel";
                 if (ui::button(cancel, core::cutRight(bar, ui::buttonWidth(cancel, theme::icon::kStop)), ButtonStyle::Secondary, theme::icon::kStop, !t.cancelled))

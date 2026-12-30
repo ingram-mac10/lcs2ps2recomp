@@ -1403,7 +1403,7 @@ def compiler_defines(env):
         return macos_compiler_defines() + ninja
     clang, clangxx = _which("clang", env), _which("clang++", env)
     if not clang or not clangxx or clang_version(clang) < MIN_CLANG:
-        fail("clang %d or newer not found - install it (docs/LINUX.md; e.g. sudo apt install %s), "
+        fail("clang %d or newer not found - install it (README.md; e.g. sudo apt install %s), "
              "or run python tools/build.py --check-deps" % (MIN_CLANG, _apt_llvm_packages()))
     if not _which("ld.lld", env):
         fail("ld.lld not found (the LLVM linker, next to clang): e.g. sudo apt install lld-%d" % clang_version(clang))

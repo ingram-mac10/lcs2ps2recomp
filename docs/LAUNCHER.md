@@ -1,6 +1,6 @@
 # The launcher
 
-From your disc to playing, without a terminal: `LCSLauncher`, in the repository's root.
+From your disc to playing, without a terminal: the AppImage, or `LCSLauncher` in the repository's root.
 
 ```bash
 python3 tools/build.py --launcher    # makes it; a few seconds, no disc needed
@@ -38,6 +38,13 @@ Saves (`userdata/`), the game's settings (`play/lcs.ini`) and the disc image are
 "Up to date" goes by file times and the recompile stamp, not by commit. Libraries come from `deps/` or `.tools/deps/`; only
 what is in neither is downloaded.
 
+## The AppImage
+
+It is read-only, so at the first start the launcher copies the source and the libraries in it to
+`$XDG_DATA_HOME/lcs2ps2recomp/install` (`~/.local/share/...`; `LCS_INSTALL_DIR` overrides) and works there as in a clone. Another
+version's files replace them at its first start (`tools/install_files.py`): only what changed, so the next build is short. `play/`,
+`userdata/`, `backups/`, `build/` and `generated/` are never touched. Made by `tools/release.py`.
+
 ## Command line
 
 `--check`, `--build [--iso X]`, `--play [--iso X]`, `--self-test`, and `--screenshot F.png --screen S --demo D` (offscreen, no window);
@@ -46,4 +53,4 @@ all in `launcher/main.cpp`. `python3 launcher/compile_shaders.py` after a change
 ## Left out of the reference's
 
 Updates (nothing is published to update from), copying a disc from a drive (Windows only there), choosing another build folder,
-profile-guided builds (there is no training run for this game), Windows, macOS and AppImage parts.
+profile-guided builds (there is no training run for this game), Windows and macOS parts.

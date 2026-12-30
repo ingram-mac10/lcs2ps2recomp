@@ -97,6 +97,23 @@ namespace
             std::fprintf(stderr, "error: %s\n", error.c_str());
             return 1;
         }
+        if (app.installing()) // the AppImage puts its files in place first: the forms below run them
+        {
+            std::printf("putting the game's files in place: %s\n", pathText(app.root).c_str());
+            std::fflush(stdout);
+            while (app.installing())
+            {
+                app.update(platform::now());
+                platform::sleepFor(0.02);
+            }
+        }
+        if (app.task && app.task->kind == "install") // still there: it failed
+        {
+            for (const auto &line : app.task->log)
+                std::printf("%s\n", line.c_str());
+            std::fprintf(stderr, "error: %s\n", app.task->errorMessage.c_str());
+            return 1;
+        }
         const std::string iso = argValue(args, "--iso");
         if (!iso.empty())
             app.chooseDisc(pathFrom(iso));
