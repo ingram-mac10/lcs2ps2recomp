@@ -316,7 +316,7 @@ def newest_input():
     return newest, which
 
 
-GAME = os.path.join(tc.ROOT, "play", "lcs")  # the installed game: what Play starts
+GAME = tc.played()  # the installed game: what Play starts
 
 
 def check_build(cpu_level=None):
@@ -345,7 +345,9 @@ def check_build(cpu_level=None):
             reasons.append("the game was built for %s processors; this PC's is %s" % (
                 tc.CPU_TEXT.get(built_for, built_for), tc.CPU_TEXT.get(cpu_level, cpu_level)))
         newest, which = newest_input()
-        if newest > built + 2:
+        if tc.release_changed():
+            reasons.append("a newer version's files are here")
+        elif newest > built + 2:
             reasons.append("newer source files than the game (%s)" % tc.show(which))
     return {"exe": tc.show(GAME), "built": os.path.isfile(GAME), "info": info, "source": tc.source_version(),
             "recompile": why_recompile or "", "current": not reasons, "reasons": reasons}

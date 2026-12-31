@@ -1,6 +1,6 @@
 # lcs2ps2recomp
 
-Play the PS2 version of **GTA: Liberty City Stories** as a native Linux program. It reads your own disc image, turns the
+Play the PS2 version of **GTA: Liberty City Stories** as a native program for Linux and Windows. It reads your own disc image, turns the
 game's code into a program for your PC, and builds it there.
 
 **Early version.** The game starts, plays, saves and loads, but only the first mission has been tested to its end.
@@ -8,8 +8,9 @@ game's code into a program for your PC, and builds it there.
 **You need your own disc.** This project holds no game code, music or pictures, and nobody here can give you the game.
 
 - [What you need](#what-you-need)
-- [Easiest: the AppImage](#easiest-the-appimage)
-- [Build from source](#build-from-source)
+- [Linux, easiest: the AppImage](#easiest-the-appimage)
+- [Windows](#windows)
+- [Linux: build from source](#build-from-source)
 - [Where your game and saves are](#where-your-game-and-saves-are)
 - [Update](#update)
 - [Controls](#controls)
@@ -19,9 +20,10 @@ game's code into a program for your PC, and builds it there.
 
 | | |
 |---|---|
-| **System** | 64-bit Linux: Debian 12, Ubuntu 22.04, Linux Mint 21, Fedora or Arch, or newer. Only Debian 13 has been tested. |
+| **Linux** | 64-bit: Debian 12, Ubuntu 22.04, Linux Mint 21, Fedora or Arch, or newer. Only Debian 13 has been tested. |
+| **Windows** | 64-bit Windows 10 (version 1903 or newer) or Windows 11. **New and not yet tested on a real Windows PC.** |
 | **Processor** | Intel or AMD with AVX2 (Intel since 2013, AMD Ryzen) |
-| **Graphics** | A card with a Vulkan 1.3 driver |
+| **Graphics** | Linux: a card with a Vulkan 1.3 driver. Windows: a card with Direct3D 11 |
 | **Free space** | About 3 GB, besides the disc image |
 | **The game** | The **USA** disc, `SLUS_214.23`, version 1.01, as an `.iso` file. The European disc (`SLES_541.35`) does not work. |
 
@@ -53,6 +55,32 @@ An AppImage is one file that holds the whole launcher. There is nothing to insta
 5. Press **Play**.
 
 You build only once. After that, start the AppImage and press **Play**.
+
+## Windows
+
+**Test version.** It has been built, but never run on a Windows PC before its release: it may not work. Please
+[tell what happened](https://github.com/ingram-mac10/lcs2ps2recomp/issues), also when it works. `WINDOWS-TEST-LIST.txt`, beside the
+zip on the releases page, says what to try.
+
+1. Download the file that ends in `windows-x64.zip` from the
+   [releases page](https://github.com/ingram-mac10/lcs2ps2recomp/releases) (the newest version is at the top).
+2. Right-click it, **Extract All**, and choose a folder of your own with a short path, such as `C:\Games`. Not `Program Files`:
+   the game is built and saved in this folder. It needs no administrator rights.
+3. Open the folder `lcs2ps2recomp` and start `LCSLauncher.exe`. Windows may say that it does not know the program, because it is
+   not signed: **More info**, then **Run anyway**.
+4. The launcher leads you through the same four steps as on Linux. You have nothing to install: the first build downloads a
+   compiler, CMake and Ninja (about 270 MB, once) into the same folder.
+5. Press **Play**.
+
+| In the folder `lcs2ps2recomp` | |
+|---|---|
+| `play\` | the game and its settings; `lcs.previous.exe` is the build before |
+| `userdata\` | **your saves** |
+| `backups\` | copies of saves made in the launcher |
+| `build\` | log files (`build\run\launcher_game.log` is the game's) |
+
+**To update**, close the game and the launcher, extract the new zip to the same place and replace the files. Then start the
+launcher and choose **Update the build**. **To remove it**, copy `userdata\` somewhere else first, then delete the folder.
 
 ## Build from source
 
@@ -160,6 +188,8 @@ Play:
 
 ## Where your game and saves are
 
+On Linux; for Windows see [above](#windows).
+
 | | AppImage | Built from source |
 |---|---|---|
 | Everything | `~/.local/share/lcs2ps2recomp/install/` | the folder you cloned |
@@ -216,6 +246,10 @@ Everything can be changed in the settings. All keys: [docs/CONTROLS.md](docs/CON
 | What you see | What to do |
 |---|---|
 | Nothing happens when you double-click the AppImage | Allow it to run (step 2 above), then start it in a terminal: it says there what is wrong. |
+| Windows says that it protected your PC | The program is not signed: **More info**, then **Run anyway**. |
+| Windows: the launcher does not start, or says that Python wasn't found | Extract the whole zip, not only `LCSLauncher.exe`. |
+| Windows: the first build stops at a download | It needs the internet once. Check the connection and build again. |
+| Windows: a file is locked, or the build stops at another place each time | Often the virus scanner or OneDrive: move the folder to a short path such as `C:\Games` and build again. |
 | `Cannot mount AppImage, please check your FUSE setup.` | Install your system's `fuse3` package, or start it with `--appimage-extract-and-run` at the end of the command. |
 | `Python 3.8 or newer wasn't found` | Install `python3` (Arch: `python`). |
 | `clang 19 or newer not found` | Install the packages from [step 1](#1-install-the-packages). On Ubuntu 22.04 and Mint 21 let the AppImage install them. |
@@ -230,7 +264,8 @@ Everything can be changed in the settings. All keys: [docs/CONTROLS.md](docs/CON
 | The game gets slow after a few minutes at 60 pictures a second | Often a laptop that got too hot. Go back to 30 in the settings (F2). |
 
 Still stuck? In the launcher, **Help** has the last logs, and a failed build offers **Make a report**: a zip with the logs, without
-game files or saves. Look through it before you share it: it can hold folder names from your PC. Then open an
+game files or saves. Your user name is taken out of the paths in it, but look through it before you share it. The log files themselves
+(in `build/`) do hold full folder names, and so often your user name. Say which system and graphics card you have. Then open an
 [issue](https://github.com/ingram-mac10/lcs2ps2recomp/issues).
 
 ## Developers

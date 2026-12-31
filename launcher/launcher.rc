@@ -1,0 +1,31 @@
+// The launcher's icon (launcher/make_icon.py draws it) and version information (LCS_VERSION_*: VERSION in the
+// repository root, through launcher/CMakeLists.txt; the text in launcher_version.h, which it writes).
+#include <winver.h>
+#include "launcher_version.h"
+
+1 24 "../src/lcs.manifest" // UTF-8 paths and names
+1 ICON "launcher.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION LCS_VERSION_MAJOR, LCS_VERSION_MINOR, LCS_VERSION_PATCH, 0
+PRODUCTVERSION LCS_VERSION_MAJOR, LCS_VERSION_MINOR, LCS_VERSION_PATCH, 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "GTA: Liberty City Stories PC port - launcher"
+            VALUE "ProductName", "LCS Recomp"
+            VALUE "OriginalFilename", "LCSLauncher.exe"
+            VALUE "FileVersion", LCS_VERSION_TEXT
+            VALUE "ProductVersion", LCS_VERSION_TEXT
+            VALUE "LegalCopyright", "GPL-3.0. Unofficial; Grand Theft Auto is property of Rockstar Games / Take-Two Interactive"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

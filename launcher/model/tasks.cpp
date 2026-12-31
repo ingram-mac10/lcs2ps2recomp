@@ -6,6 +6,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -21,6 +24,11 @@ namespace launcher
 
         std::string findOnPath(const char *name)
         {
+#ifdef _WIN32
+            wchar_t buffer[MAX_PATH * 2];
+            const DWORD n = SearchPathW(nullptr, widen(name).c_str(), nullptr, DWORD(std::size(buffer)), buffer, nullptr);
+            return n == 0 || n >= std::size(buffer) ? std::string() : narrow(buffer);
+#else
             const char *path = std::getenv("PATH");
             std::string_view rest = path ? path : "/usr/local/bin:/usr/bin:/bin";
             while (!rest.empty())
@@ -37,6 +45,7 @@ namespace launcher
                     return pathText(candidate);
             }
             return {};
+#endif
         }
 
         std::string toolPath(const fs::path &root, const char *name) { return pathText(root / "tools" / name); }
@@ -95,11 +104,32 @@ namespace launcher
             {"game_running", {"The game is open", "Close it first: it keeps the memory card open."}},
             {"no_card", {"No saves yet", "The game hasn't saved anything so far."}},
         };
+#ifdef _WIN32
+        // the same codes where Windows needs other words, and its own
+        const std::map<std::string, ErrorHelp> kWindowsErrors = {
+            {"no_cmake", {"CMake couldn't be downloaded",
+                          "The build downloads CMake when the PC has none, and that failed: check the internet connection and "
+                          "build again."}},
+            {"no_clang", {"The compiler couldn't be downloaded",
+                          "The first build downloads its compiler (llvm-mingw, about 190 MB), and that failed: check the internet "
+                          "connection and build again."}},
+            {"path_too_long", {"A path is too long for Windows",
+                               "Move the whole folder somewhere short, like C:\\Games\\LCS, and build again."}},
+            {"file_locked", {"A file was locked",
+                             "Often an antivirus scanning the build, or a cloud-synced folder. Build again; if it keeps happening, "
+                             "move the folder out of OneDrive or add it to Windows Security's exclusions."}},
+            {"disk_full", {"The drive is full", "Free some space (the first build needs about 4 GB) and build again."}},
+        };
+#endif
         const ErrorHelp kUnknown = {"Something went wrong", "Open the log for the details, or copy a report for help."};
     }
 
     const ErrorHelp &errorHelp(const std::string &code)
     {
+#ifdef _WIN32
+        if (const auto own = kWindowsErrors.find(code); own != kWindowsErrors.end())
+            return own->second;
+#endif
         const auto it = kErrors.find(code);
         return it == kErrors.end() ? kUnknown : it->second;
     }
@@ -140,9 +170,20 @@ namespace launcher
         else if (const std::string chosen = trim(readFile(root / ".lcs-build-dir")); !chosen.empty())
             build = pathFrom(chosen);
         std::vector<std::vector<std::string>> candidates;
+#ifdef _WIN32
+        // a release's own python\ first; else the PC's, each tried (a py.exe can exist with no Python behind it, and the
+        // Microsoft Store's python.exe stub only opens the Store)
+        if (const fs::path bundled = root / "python" / "python.exe"; fs::is_regular_file(bundled))
+            candidates.push_back({pathText(bundled)});
+        if (std::string exe = findOnPath("python.exe"); !exe.empty() && exe.find("WindowsApps") == std::string::npos)
+            candidates.push_back({exe});
+        if (std::string py = findOnPath("py.exe"); !py.empty())
+            candidates.push_back({py, "-3"});
+#else
         for (const char *name : {"python3", "python"})
             if (std::string exe = findOnPath(name); !exe.empty())
                 candidates.push_back({exe});
+#endif
         for (const auto &candidate : candidates)
         {
             std::vector<std::string> argv = candidate;
@@ -162,7 +203,9 @@ namespace launcher
         }
         if (python.empty())
         {
-            error = "Python 3.8 or newer wasn't found. Install your distribution's python3 package (Arch: python).";
+            error = os::kWindows ? "Python wasn't found. A release brings its own, in the python folder next to the launcher: extract the "
+                                   "whole zip, not only the launcher. In a copy of the source, install Python from python.org."
+                                 : "Python 3.8 or newer wasn't found. Install your distribution's python3 package (Arch: python).";
             return false;
         }
         pythonText = python[0];
@@ -536,7 +579,7 @@ namespace launcher
     {
         if (gameRunning)
             return true;
-        const fs::path exe = playFolder() / "lcs";
+        const fs::path exe = playFolder() / os::kGameExe;
         if (!fs::is_regular_file(exe))
         {
             error = std::string(os::kGame) + " isn't there: build the game first";
@@ -576,8 +619,17 @@ namespace launcher
                        "it keeps happening, lower the internal resolution or undo any overclock.";
         default: break;
         }
+#ifdef _WIN32
+        if (const unsigned code = static_cast<unsigned>(gameExit); code >= 0xC0000000u)
+        {
+            char hex[16];
+            std::snprintf(hex, sizeof(hex), "0x%08X", code);
+            return std::string("The game crashed (") + (code == 0xC0000005u ? "access violation" : hex) +
+                   "). The log has the details: please make a report.";
+        }
+#endif
         // a death by signal N is 128 + N (model/process_posix.cpp)
-        if (gameExit > 128 && gameExit < 128 + 32)
+        if (!os::kWindows && gameExit > 128 && gameExit < 128 + 32)
         {
             const int sig = gameExit - 128;
             const char *what = sig == 11 ? "segmentation fault" : sig == 4 ? "illegal instruction - built for a newer processor?"

@@ -8,7 +8,11 @@
 
 namespace launcher
 {
-    std::string lastErrorText(unsigned long code); // errno as text
+#ifdef _WIN32
+    std::wstring widen(const std::string &utf8);
+    std::string narrow(const std::wstring &wide);
+#endif
+    std::string lastErrorText(unsigned long code); // GetLastError() / errno as text
     inline std::string pathText(const std::filesystem::path &p)
     {
         const std::u8string u = p.u8string();
@@ -33,7 +37,7 @@ namespace launcher
     void revealFile(const std::filesystem::path &file);  // the file manager with the file selected
     void openUrl(const std::string &url);
     void openFile(const std::filesystem::path &file);     // its default program (a log in a text editor)
-    // a .desktop entry at `link` (its folder: the Desktop) and in the applications
+    // Windows: a .lnk at `link`. Linux: a .desktop entry at `link` (its folder: the Desktop) and in the applications
     // menu, with the launcher's icon
     bool createShortcut(const std::filesystem::path &link, const std::filesystem::path &target,
                         const std::filesystem::path &workingDir, const std::string &description, std::string &error);
@@ -45,7 +49,9 @@ namespace launcher
     uint64_t freeBytes(const std::filesystem::path &dir);
     double processCpuSeconds();                           // user + kernel time of this process
     unsigned long processId();                            // this process's id
+#ifndef _WIN32
     // in a forked child before exec: every fd above stderr closes on exec. Without it a child gets the fds we were
     // given without O_CLOEXEC. Async-signal-safe
     void closeInheritedFdsOnExec();
+#endif
 }

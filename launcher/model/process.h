@@ -52,6 +52,12 @@ namespace launcher
         void consume(const char *data, size_t size); // the reader thread: bytes into lines
         void finishReading();                        // the reader thread: the pipe closed
 
+#ifdef _WIN32
+        void *m_process = nullptr;
+        void *m_job = nullptr;
+        void *m_readPipe = nullptr;
+        void *m_exitWait = nullptr; // a thread-pool wait on the process: wakes the UI when it ends
+#else
         struct Exit;                // what the waiter thread saw (shared: the game's waiter may outlive us)
         int m_pid = -1;             // also the process group (killOnClose) or session (the game) it leads
         int m_readFd = -1;
@@ -62,6 +68,7 @@ namespace launcher
         bool m_killOnClose = true;
         std::thread m_waiter;       // blocks in waitpid, wakes the UI at the exit
         std::shared_ptr<Exit> m_exit;
+#endif
         std::thread m_reader;
         std::mutex m_lock;
         std::vector<std::string> m_lines;

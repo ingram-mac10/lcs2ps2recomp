@@ -1,0 +1,21 @@
+# Windows programs built on Linux with llvm-mingw (github.com/mstorsjo/llvm-mingw): the launcher of a release
+# (tools/release.py --platform windows), and the game to check that it compiles. LCS_LLVM_MINGW_LINUX=<folder> says where it
+# is; else .tools/windows/linux.
+set(CMAKE_SYSTEM_NAME Windows)
+set(CMAKE_SYSTEM_PROCESSOR AMD64)
+set(_mingw "$ENV{LCS_LLVM_MINGW_LINUX}")
+if(NOT _mingw)
+    get_filename_component(_mingw "${CMAKE_CURRENT_LIST_DIR}/../.tools/windows/linux" ABSOLUTE)
+endif()
+if(NOT EXISTS "${_mingw}/bin/x86_64-w64-mingw32-clang")
+    message(FATAL_ERROR "LCS_LLVM_MINGW_LINUX must be the folder of an llvm-mingw for Linux (ucrt)")
+endif()
+set(CMAKE_C_COMPILER "${_mingw}/bin/x86_64-w64-mingw32-clang")
+set(CMAKE_CXX_COMPILER "${_mingw}/bin/x86_64-w64-mingw32-clang++")
+set(CMAKE_RC_COMPILER "${_mingw}/bin/x86_64-w64-mingw32-windres")
+set(CMAKE_EXE_LINKER_FLAGS_INIT "-static")
+set(CMAKE_FIND_ROOT_PATH "${_mingw}/x86_64-w64-mingw32")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)

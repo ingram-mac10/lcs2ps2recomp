@@ -138,7 +138,7 @@ namespace screens
                     changed = true;
                 }
                 y += px(48);
-                text(r, y, selected == 0 ? std::string("Follows the desktop's style, now ") + (platform::window.darkMode ? "dark." : "light.")
+                text(r, y, selected == 0 ? std::string(launcher::os::kWindows ? "Follows Windows' app mode, now " : "Follows the desktop's style, now ") + (platform::window.darkMode ? "dark." : "light.")
                                          : std::string("Always ") + (selected == 1 ? "light." : "dark."),
                      theme::kFaint);
             }
@@ -160,7 +160,7 @@ namespace screens
             if (action(r, y, "Add a shortcut to the desktop", ButtonStyle::Secondary, theme::icon::kLink))
             {
                 std::string error;
-                toast(app.shortcut(error) ? "Shortcut added to the desktop and the applications menu" : "No shortcut: " + error,
+                toast(app.shortcut(error) ? (launcher::os::kWindows ? "Shortcut added to the desktop" : "Shortcut added to the desktop and the applications menu") : "No shortcut: " + error,
                       error.empty() ? 0 : theme::kRed);
             }
             if (action(r, y, "Game settings", ButtonStyle::Secondary, theme::icon::kGame))

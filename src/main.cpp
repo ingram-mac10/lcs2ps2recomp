@@ -31,6 +31,7 @@
 #include "settings/definitions.h"
 #include "settings/settings.h"
 #include "util/old_env.h"
+#include "util/set_env.h"
 #include "util/sha1.h"
 #if !defined(LCS_HEADLESS)
 #include "rhi/rhi.h"
@@ -52,6 +53,12 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -109,15 +116,36 @@ namespace
 
     fs::path exeDirectory()
     {
+#ifdef _WIN32
+        std::wstring buffer(MAX_PATH, L'\0');
+        for (;;)
+        {
+            const DWORD n = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+            if (n == 0)
+                return fs::current_path();
+            if (n < buffer.size())
+                return fs::path(buffer.substr(0, n)).parent_path();
+            buffer.resize(buffer.size() * 2);
+        }
+#else
         std::error_code ec;
         const fs::path self = fs::read_symlink("/proc/self/exe", ec);
         return !ec && !self.empty() ? self.parent_path() : fs::current_path();
+#endif
     }
 
     fs::path dataDirectory()
     {
         if (const char *dir = std::getenv("LCS_DATA_DIR"); dir && *dir)
             return fs::path(dir);
+#ifdef _WIN32
+        // play\lcs.exe started by itself: the saves the launcher uses, when they are there
+        std::error_code ec;
+        if (const fs::path beside = exeDirectory().parent_path() / "userdata"; fs::is_directory(beside, ec))
+            return beside;
+        if (const char *local = std::getenv("LOCALAPPDATA"); local && *local)
+            return fs::path(local) / "lcs2ps2recomp" / "userdata";
+#endif
         if (const char *xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg == '/') // absolute only (the XDG spec)
             return fs::path(xdg) / "LCSRecomp";
         if (const char *home = std::getenv("HOME"); home && *home == '/')
@@ -168,6 +196,11 @@ namespace
             return fs::path(argv[1]);
         if (fs::path p = isoFromIni(exeDirectory() / "lcs.ini"); !p.empty())
             return p;
+#ifdef _WIN32
+        // play\lcs.exe started by itself: the disc the launcher built it from
+        if (fs::path p = isoFromIni(exeDirectory().parent_path() / "build" / "lcs.ini"); !p.empty())
+            return p;
+#endif
         if (fs::path p = firstIsoIn(exeDirectory()); !p.empty())
             return p;
         return firstIsoIn(fs::current_path());

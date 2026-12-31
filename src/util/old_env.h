@@ -7,7 +7,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include "util/set_env.h"
+#else
 extern char **environ;
+#endif
 
 namespace lcs
 {

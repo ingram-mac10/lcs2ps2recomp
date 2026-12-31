@@ -2,7 +2,9 @@
 """Draws the launcher's icon: a suspension bridge before a low autumn sun, on slate, in a rounded square. Original
 artwork, drawn here so the repository holds the source of every byte. Standard library only.
 
-    python3 launcher/make_icon.py                  writes launcher/launcher.png (256 px: the .desktop entry's icon)
+    python3 launcher/make_icon.py                  writes launcher/launcher.png (256 px: the .desktop entry's icon),
+                                                   launcher/launcher.ico and src/lcs.ico (Windows: the launcher's icon
+                                                   and the game's, the same bridge by night)
     python3 launcher/make_icon.py --header OUT.h   the X11 window icon (32, 64, 128 px as ARGB) as a C header
 """
 import os
@@ -12,14 +14,18 @@ import zlib
 
 TOP, LOW, WATER, DARK = (0x2A, 0x38, 0x43), (0x8E, 0x82, 0x70), (0x22, 0x30, 0x3A), (0x0D, 0x13, 0x18)
 SUN, SUN_LOW = (0xF7, 0xB9, 0x62), (0xDE, 0x7C, 0x2E)
+DUSK = (TOP, LOW, WATER, DARK, SUN, SUN_LOW)
+NIGHT = ((0x0B, 0x12, 0x24), (0x2C, 0x3C, 0x66), (0x10, 0x1A, 0x30), (0x04, 0x07, 0x0E), (0xF2, 0xF0, 0xE2), (0xB4, 0xC0, 0xD6))
+ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 256)
 
 
 def mix(a, b, t):
     return tuple(x + (y - x) * t for x, y in zip(a, b))
 
 
-def colour(x, y):
+def colour(x, y, palette):
     """The picture at (x, y) in 0..1, or None outside its rounded corners."""
+    TOP, LOW, WATER, DARK, SUN, SUN_LOW = palette
     r = 0.2
     dx, dy = max(r - x, x - (1 - r), 0), max(r - y, y - (1 - r), 0)
     if dx * dx + dy * dy > r * r:
@@ -43,13 +49,13 @@ def colour(x, y):
     return c
 
 
-def render(size):
+def render(size, palette=DUSK):
     n, out = 4, bytearray()
     for py in range(size):
         for px in range(size):
             total, hits = [0, 0, 0], 0
             for k in range(n * n):
-                c = colour((px + (k % n + 0.5) / n) / size, (py + (k // n + 0.5) / n) / size)
+                c = colour((px + (k % n + 0.5) / n) / size, (py + (k // n + 0.5) / n) / size, palette)
                 if c:
                     hits += 1
                     total = [a + b for a, b in zip(total, c)]
@@ -57,8 +63,8 @@ def render(size):
     return bytes(out)
 
 
-def png(size):
-    data = render(size)
+def png(size, palette=DUSK):
+    data = render(size, palette)
     rows = b"".join(b"\0" + data[i:i + size * 4] for i in range(0, len(data), size * 4))
 
     def chunk(kind, body):
@@ -68,10 +74,31 @@ def png(size):
             chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
 
 
+def ico(palette):
+    """An .ico: 32-bit bitmaps, and a PNG for 256 px as Windows wants it."""
+    images = []
+    for size in ICO_SIZES:
+        if size == 256:
+            images.append(png(size, palette))
+            continue
+        data = render(size, palette)
+        rows = [data[y * size * 4:(y + 1) * size * 4] for y in reversed(range(size))]
+        pixels = b"".join(bytes((r[i + 2], r[i + 1], r[i], r[i + 3])) for r in rows for i in range(0, len(r), 4))
+        mask = bytes((size + 31) // 32 * 4 * size)  # unused: the alpha decides
+        images.append(struct.pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0, len(pixels), 0, 0, 0, 0) + pixels + mask)
+    out, at = struct.pack("<HHH", 0, 1, len(images)), 6 + 16 * len(images)
+    for size, image in zip(ICO_SIZES, images):
+        out += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(image), at)
+        at += len(image)
+    return out + b"".join(images)
+
+
 def main():
     if "--header" not in sys.argv:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "launcher.png"), "wb") as f:
-            f.write(png(256))
+        here = os.path.dirname(os.path.abspath(__file__))
+        for path, data in (("launcher.png", png(256)), ("launcher.ico", ico(DUSK)), (os.path.join("..", "src", "lcs.ico"), ico(NIGHT))):
+            with open(os.path.join(here, path), "wb") as f:
+                f.write(data)
         return
     words = []
     for size in (32, 64, 128):  # _NET_WM_ICON: width, height, ARGB

@@ -44,6 +44,7 @@ Linux: clang 19+ with lld and the development packages SDL3 needs (docs/LINUX.md
 lists what is missing. The first configure checks them too.
 """
 import argparse
+import filecmp
 import json
 import os
 import shutil
@@ -99,6 +100,7 @@ def main():
         sys.exit(0 if game and launcher else 1)
     if a.install_deps:
         sys.exit(install_deps(env))
+    tc.take_release()
     tc.fix_future_files()  # else Ninja re-runs CMake until it gives up (a release zip from another time zone)
     import shaders
     changed = shaders.stale()
@@ -159,12 +161,36 @@ def install(iso):
     """The new build becomes play/lcs (play.sh --install: the one there is kept as play/lcs.previous). Refused while the
     game is open; userdata/ and play/lcs.ini are never touched."""
     tc.stage("install", "Putting the new build in place")
-    code = subprocess.call(["sh", os.path.join(tc.ROOT, "play.sh"), "--install", tc.LCS_EXE])
+    code = install_windows() if tc.IS_WINDOWS else \
+        subprocess.call(["sh", os.path.join(tc.ROOT, "play.sh"), "--install", tc.LCS_EXE])
     if code == 3:
         tc.fail("the game is open, so the new build was not put in place: close it and build again", "game_open")
     if code != 0:
         tc.fail("the new build could not be put into play/ (above); the game there is unchanged", "install_failed")
     write_build_info(iso, os.path.join(tc.ROOT, "play", "build_info.json"))
+
+
+def install_windows():
+    """play.sh --install, on Windows; the same exit codes."""
+    game, new = tc.played(), tc.played("lcs-new")
+    try:
+        if os.path.isfile(game) and filecmp.cmp(tc.LCS_EXE, game, shallow=False):
+            print("play\\lcs.exe is the newest build already.")
+            return 0
+        if tc.windows_game_open():
+            return 3
+        os.makedirs(tc.PLAY, exist_ok=True)
+        shutil.copy2(tc.LCS_EXE, new)
+        info = os.path.join(tc.PLAY, "build_info.json")
+        if os.path.isfile(info):
+            os.remove(info)
+        if os.path.isfile(game):
+            os.replace(game, tc.played("lcs.previous"))
+        os.replace(new, game)
+    except OSError as e:
+        print("[build] %s" % e)
+        return 1
+    return 0
 
 
 def write_build_info(iso, path=BUILD_INFO):

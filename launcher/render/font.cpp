@@ -214,6 +214,14 @@ namespace render
             return false;
         using R = raster::FaceRequest;
         // what Linux desktops have: the first one installed (fontconfig falls back to the generic family last)
+#ifdef _WIN32
+        const int ui = raster::loadFace({R{"Segoe UI Variable Text", 400}, R{"Segoe UI", 400}, R{"Arial", 400}});
+        const int uiSemi = raster::loadFace({R{"Segoe UI Variable Text", 600}, R{"Segoe UI", 600}, R{"Arial", 700}});
+        const int display = raster::loadFace({R{"Bahnschrift", 600}, R{"Segoe UI Variable Display", 600}, R{"Segoe UI", 600},
+                                              R{"Arial", 700}});
+        const int mono = raster::loadFace({R{"Cascadia Mono", 400}, R{"Consolas", 400}, R{"Courier New", 400}});
+        const int symbols = raster::loadFace({R{"Segoe UI Symbol", 400}});
+#else
         const int ui = raster::loadFace({R{"Inter", 400}, R{"Cantarell", 400}, R{"Noto Sans", 400}, R{"Ubuntu", 400},
                                          R{"DejaVu Sans", 400}, R{"sans-serif", 400}});
         const int uiSemi = raster::loadFace({R{"Inter", 600}, R{"Cantarell", 600}, R{"Noto Sans", 600}, R{"Ubuntu", 500},
@@ -223,6 +231,7 @@ namespace render
         const int mono = raster::loadFace({R{"Cascadia Mono", 400}, R{"JetBrains Mono", 400}, R{"Noto Sans Mono", 400},
                                            R{"DejaVu Sans Mono", 400}, R{"monospace", 400}});
         const int symbols = raster::loadFace({R{"Noto Sans Symbols 2", 400}, R{"DejaVu Sans", 400}});
+#endif
         const int icons = symbols; // the icons themselves are drawn by render/icons.cpp, not a font
         // Pricedown's licence (Typodermic's desktop EULA) lets each person install it on their own PC, not ship it in
         // software: it is used when installed, never bundled (DECISIONS.md 2026-11-01). LCS_BRAND_FONT: a font file of

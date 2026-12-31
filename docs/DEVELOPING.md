@@ -65,16 +65,30 @@ A new function map also needs Ghidra and the analyzer: see [TOOLS.md](TOOLS.md).
 
 ## Left over from the imported build scripts
 
-- `tools/build.py` still has Windows, macOS and `--opt pgo` paths; what they call is not here.
+- `tools/build.py` still has macOS and `--opt pgo` paths; what they call is not here.
 - The Metal shader text (`src/render/shaders/compiled/msl`) and `tools/hlsl_msl.py` stay: the shader check hashes them.
 - Environment variables that began with `VCS_` begin with `LCS_`; the old names still work.
 
 ## Release
 
 ```bash
-python3 tools/release.py --out <folder>   # the AppImage, the archive and their SHA-256, from the commit checked out
+python3 tools/release.py --out <folder>   # the AppImage, the archive, the Windows zip and their SHA-256
 ```
 
 From a clean clone. It downloads appimagetool, the AppImage runtime and the libraries once, to `.tools/appimage`. The launcher in it is
 built with `LCS_PORTABLE` and must not need a glibc newer than 2.35; `launcher/platform/linux/old_glibc.c` says how. Nothing is
 uploaded.
+
+The Windows zip needs llvm-mingw for Linux (20261020, ucrt, x86_64) unpacked in `.tools/windows/linux`, or `LCS_LLVM_MINGW_LINUX` with its
+folder. `--only linux` or `--only windows` makes one of them.
+
+## Compile the game for Windows on Linux
+
+```bash
+cmake -S . -B build/win-game -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$PWD/tools/windows_cross.cmake \
+  -DPS2X_LTO=OFF
+cmake --build build/win-game --target ps2EntryRunner
+```
+
+A compile check only: Direct3D's shaders are compiled by Windows' own compiler during the build (`tools/hlsl_dxbc.py`), and here
+placeholders take their place, so that program can't draw.

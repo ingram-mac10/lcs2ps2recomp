@@ -45,6 +45,15 @@ It is read-only, so at the first start the launcher copies the source and the li
 version's files replace them at its first start (`tools/install_files.py`): only what changed, so the next build is short. `play/`,
 `userdata/`, `backups/`, `build/` and `generated/` are never touched. Made by `tools/release.py`.
 
+## Windows
+
+`lcs2ps2recomp-<version>-windows-x64.zip` holds the launcher, the source, the libraries and python.org's embeddable Python. Everything
+stays in the folder it is extracted to. The first build downloads llvm-mingw, CMake and Ninja (pinned, checked by SHA-256) to
+`build/build-tools`; Visual Studio is not needed. `tools/build.py` does what `play.sh --install` does on Linux. A newer zip goes over
+the older one: `take_release` in `tools/toolchain.py` compares the files with the last build's. The launcher draws with Direct3D 11
+and DirectWrite. `play\lcs.exe` started by itself uses `userdata\` beside `play\`, or `%LOCALAPPDATA%\lcs2ps2recomp\userdata` when
+there is none.
+
 ## Command line
 
 `--check`, `--build [--iso X]`, `--play [--iso X]`, `--self-test`, and `--screenshot F.png --screen S --demo D` (offscreen, no window);
@@ -52,5 +61,5 @@ all in `launcher/main.cpp`. `python3 launcher/compile_shaders.py` after a change
 
 ## Left out of the reference's
 
-Updates (nothing is published to update from), copying a disc from a drive (Windows only there), choosing another build folder,
-profile-guided builds (there is no training run for this game), Windows and macOS parts.
+Updates (nothing is published to update from), copying a disc from a drive, choosing another build folder,
+profile-guided builds (there is no training run for this game), macOS parts.

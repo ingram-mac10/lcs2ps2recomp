@@ -12,10 +12,20 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace settings
 {
@@ -67,17 +77,60 @@ namespace settings
         Stamp g_seen;
         Stamp stampOf(const std::filesystem::path &path)
         {
+#ifdef _WIN32
+            if (path.empty())
+                return {};
+            const HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE)
+                return {};
+            BY_HANDLE_FILE_INFORMATION info{};
+            const bool ok = GetFileInformationByHandle(file, &info) != 0;
+            CloseHandle(file);
+            if (!ok)
+                return {};
+            const auto both = [](DWORD high, DWORD low) { return (static_cast<unsigned long long>(high) << 32) | low; };
+            const unsigned long long time = both(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime); // 100 ns
+            return {static_cast<long long>(time / 10000000u), static_cast<long long>(time % 10000000u) * 100,
+                    static_cast<long long>(both(info.nFileSizeHigh, info.nFileSizeLow)), both(info.nFileIndexHigh, info.nFileIndexLow)};
+#else
             struct stat st{};
             if (path.empty() || ::stat(path.c_str(), &st) != 0)
                 return {};
             return {static_cast<long long>(st.st_mtim.tv_sec), static_cast<long long>(st.st_mtim.tv_nsec),
                     static_cast<long long>(st.st_size), static_cast<unsigned long long>(st.st_ino)};
+#endif
         }
 
         // Held while lcs.ini is read, changed and replaced. On the folder: the file itself is replaced by a rename.
+        // Windows: a mutex named after the file's path.
         class FolderLock
         {
         public:
+#ifdef _WIN32
+            explicit FolderLock(const std::filesystem::path &file)
+            {
+                std::error_code ec;
+                std::wstring name = std::filesystem::weakly_canonical(file, ec).wstring();
+                if (ec)
+                    name = file.wstring();
+                CharLowerW(name.data());
+                unsigned long long hash = 14695981039346656037ull; // FNV-1a
+                for (const wchar_t c : name)
+                    hash = (hash ^ c) * 1099511628211ull;
+                m_mutex = CreateMutexW(nullptr, FALSE, (L"Local\\lcs2ps2recomp-settings-" + std::to_wstring(hash)).c_str());
+                if (m_mutex)
+                    WaitForSingleObject(m_mutex, INFINITE); // its owner ended while holding it: ours now as well
+            }
+            ~FolderLock()
+            {
+                if (m_mutex)
+                {
+                    ReleaseMutex(m_mutex);
+                    CloseHandle(m_mutex);
+                }
+            }
+#else
             explicit FolderLock(const std::filesystem::path &file)
             {
                 const std::filesystem::path folder = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
@@ -92,12 +145,23 @@ namespace settings
                 if (m_fd >= 0)
                     ::close(m_fd);
             }
+#endif
             FolderLock(const FolderLock &) = delete;
             FolderLock &operator=(const FolderLock &) = delete;
 
         private:
+#ifdef _WIN32
+            HANDLE m_mutex = nullptr;
+#else
             int m_fd = -1;
+#endif
         };
+
+#ifdef _WIN32
+        unsigned long processId() { return GetCurrentProcessId(); }
+#else
+        long processId() { return ::getpid(); }
+#endif
 
         std::unordered_map<std::string, std::string> readIni(const std::filesystem::path &ini)
         {
@@ -165,7 +229,7 @@ namespace settings
             if (changed)
             {
                 std::filesystem::path tmp = g_ini;
-                tmp += ".tmp" + std::to_string(::getpid());
+                tmp += ".tmp" + std::to_string(processId());
                 std::error_code ec;
                 {
                     std::ofstream out(tmp, std::ios::trunc);
@@ -177,6 +241,13 @@ namespace settings
                 }
                 if (!ec)
                     std::filesystem::rename(tmp, g_ini, ec);
+#ifdef _WIN32
+                for (int i = 0; i < 20 && ec && std::filesystem::exists(tmp); ++i) // the file is open somewhere (a virus scanner)
+                {
+                    Sleep(10);
+                    std::filesystem::rename(tmp, g_ini, ec);
+                }
+#endif
                 if (ec)
                 {
                     std::fprintf(stderr, "[settings] could not write %s\n", g_ini.string().c_str()); // kept in g_dirty

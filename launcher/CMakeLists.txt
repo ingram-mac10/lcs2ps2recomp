@@ -1,7 +1,8 @@
 # The launcher (docs/LAUNCHER.md): finds and checks the disc, checks the build tools, runs tools/build.py and starts the
-# game. Linux only. Origin: THIRD_PARTY.md. A project of its own: no generated code, no disc.
+# game. Origin: THIRD_PARTY.md. A project of its own: no generated code, no disc.
 #   python3 tools/build.py --launcher        (build/launcher, LCSLauncher in the repository root)
-# X11 or Wayland, Vulkan, FreeType + fontconfig: the system's libraries, nothing downloaded. Layers, each using only
+# Linux: X11 or Wayland, Vulkan, FreeType + fontconfig. Windows: Win32, Direct3D 11, DirectWrite (also built on Linux:
+# tools/windows_cross.cmake). The system's libraries, nothing downloaded. Layers, each using only
 # those below it: screens/ -> ui/ -> render/ -> platform/ -> core/; model/ is the state and the tools it runs.
 cmake_minimum_required(VERSION 3.21)
 project(lcs_launcher LANGUAGES C CXX)
@@ -12,8 +13,9 @@ set(LCS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(GEN "${CMAKE_CURRENT_BINARY_DIR}/gen")
 file(MAKE_DIRECTORY "${GEN}")
 
-find_package(PkgConfig REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+if(NOT WIN32)
+find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBS REQUIRED IMPORTED_TARGET
     x11 xcursor xrandr wayland-client wayland-cursor xkbcommon freetype2 fontconfig dbus-1)
 pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
@@ -23,8 +25,10 @@ find_path(VULKAN_INCLUDE vulkan/vulkan_core.h)
 if(NOT VULKAN_INCLUDE)
     message(FATAL_ERROR "the Vulkan headers were not found: install libvulkan-dev")
 endif()
+endif()
 
 # the one ui.hlsl as SPIR-V for Vulkan 1.1, committed (render/compiled/spirv; made by launcher/compile_shaders.py)
+if(NOT WIN32)
 foreach(stage vs ps)
     add_custom_command(
         OUTPUT "${GEN}/ui_${stage}.spv.h"
@@ -33,6 +37,14 @@ foreach(stage vs ps)
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/render/compiled/spirv/ui_${stage}.spv" "${CMAKE_CURRENT_SOURCE_DIR}/embed.py"
         VERBATIM)
 endforeach()
+else() # Direct3D: the source itself, compiled when the launcher starts
+    add_custom_command(
+        OUTPUT "${GEN}/ui_hlsl.h"
+        COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/embed.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/render/d3d11/ui.hlsl" g_ui_hlsl "${GEN}/ui_hlsl.h"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/render/d3d11/ui.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/embed.py"
+        VERBATIM)
+endif()
 # the animated picture on Home (make_home_gif.py draws it); a picture of your own in art/local/ (git-ignored) goes first
 set(HOME_GIF "${CMAKE_CURRENT_SOURCE_DIR}/art/home.gif")
 file(GLOB HOME_GIF_LOCAL CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/art/local/home.gif")
@@ -52,6 +64,7 @@ add_custom_command(
     VERBATIM)
 
 # the Wayland protocols the launcher speaks, generated from the system's XML
+if(NOT WIN32)
 set(PROTOCOL_SOURCES)
 foreach(protocol
         "xdg-shell:stable/xdg-shell/xdg-shell.xml"
@@ -96,27 +109,45 @@ foreach(protocol
         VERBATIM)
     list(APPEND PROTOCOL_SOURCES "${GEN}/${_name}-protocol.c" "${GEN}/${_name}-client-protocol.h")
 endforeach()
+endif()
 
-add_executable(LCSLauncher
+set(COMMON
     main.cpp core/png.cpp core/gif.cpp
-    render/draw.cpp render/font.cpp render/icons.cpp render/font_freetype.cpp render/vulkan/renderer_vulkan.cpp
+    render/draw.cpp render/font.cpp render/icons.cpp
     ui/ui.cpp ui/widgets.cpp
     screens/screens.cpp screens/backdrop.cpp screens/titlebar.cpp screens/setup.cpp screens/home.cpp screens/task.cpp
     screens/sheets.cpp screens/game_settings.cpp screens/overlays.cpp screens/gallery.cpp
-    model/tasks.cpp model/process.cpp model/process_posix.cpp model/disc_check.cpp model/json.cpp model/system_linux.cpp
-    platform/platform_linux.cpp platform/linux/x11.cpp platform/linux/wayland.cpp platform/linux/dbus.cpp
+    model/tasks.cpp model/process.cpp model/disc_check.cpp model/json.cpp
     "${LCS_ROOT}/src/disc/iso_image.cpp"
     "${LCS_ROOT}/src/settings/settings.cpp" "${LCS_ROOT}/src/settings/definitions.cpp" "${LCS_ROOT}/src/settings/key_names.cpp"
-    "${GEN}/ui_vs.spv.h" "${GEN}/ui_ps.spv.h" "${GEN}/launcher_icon.h" "${GEN}/home_gif.h" ${PROTOCOL_SOURCES})
-target_include_directories(LCSLauncher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${LCS_ROOT}/src" "${GEN}" "${VULKAN_INCLUDE}")
-target_link_libraries(LCSLauncher PRIVATE PkgConfig::LIBS ${CMAKE_DL_LIBS})
+    "${GEN}/home_gif.h")
+if(WIN32)
+    add_executable(LCSLauncher WIN32 ${COMMON}
+        platform/platform_win32.cpp render/font_dwrite.cpp render/d3d11/renderer_d3d11.cpp
+        model/process_win32.cpp model/system_win32.cpp "${GEN}/ui_hlsl.h" launcher.rc)
+    # the resource compiler doesn't report the files it embeds
+    set_source_files_properties(launcher.rc PROPERTIES
+        OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/launcher.ico;${LCS_ROOT}/src/lcs.manifest;${LCS_ROOT}/VERSION")
+    target_include_directories(LCSLauncher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${LCS_ROOT}/src" "${GEN}")
+    target_link_libraries(LCSLauncher PRIVATE d3d11 dxgi dwrite dwmapi ole32 shell32 uuid winmm advapi32)
+    # mingw-w64's headers default to Windows 7
+    target_compile_definitions(LCSLauncher PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    target_link_options(LCSLauncher PRIVATE -static -municode -Wl,--no-insert-timestamp) # wWinMain; the same file from every build
+else()
+    add_executable(LCSLauncher ${COMMON}
+        platform/platform_linux.cpp platform/linux/x11.cpp platform/linux/wayland.cpp platform/linux/dbus.cpp
+        render/font_freetype.cpp render/vulkan/renderer_vulkan.cpp model/process_posix.cpp model/system_linux.cpp
+        "${GEN}/ui_vs.spv.h" "${GEN}/ui_ps.spv.h" "${GEN}/launcher_icon.h" ${PROTOCOL_SOURCES})
+    target_include_directories(LCSLauncher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${LCS_ROOT}/src" "${GEN}" "${VULKAN_INCLUDE}")
+    target_link_libraries(LCSLauncher PRIVATE PkgConfig::LIBS ${CMAKE_DL_LIBS})
+endif()
 target_compile_options(LCSLauncher PRIVATE -Wall -Wextra -Wno-missing-field-initializers -fvisibility=hidden)
-target_link_options(LCSLauncher PRIVATE $<$<CONFIG:Release>:-s> -Wl,--as-needed)
+target_link_options(LCSLauncher PRIVATE $<$<CONFIG:Release>:-s> $<$<NOT:$<BOOL:${WIN32}>>:-Wl,--as-needed>)
 
 # for the AppImage (tools/release.py): the C++ runtime linked in, and the few functions whose newest version would ask for a
 # new glibc taken in their old one
-option(LCS_PORTABLE "A launcher that also starts on older distributions" OFF)
-if(LCS_PORTABLE)
+option(LCS_PORTABLE "A launcher for a release: not put in the repository root; Linux: also starts on older distributions" OFF)
+if(LCS_PORTABLE AND NOT WIN32)
     target_sources(LCSLauncher PRIVATE platform/linux/old_glibc.c)
     target_link_options(LCSLauncher PRIVATE -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL
         -Wl,--wrap=fmod,--wrap=fmodf,--wrap=hypotf,--wrap=__isoc23_strtol,--wrap=__isoc23_strtoul
@@ -125,7 +156,14 @@ endif()
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LCS_ROOT}/VERSION")
 file(STRINGS "${LCS_ROOT}/VERSION" LCS_VERSION LIMIT_COUNT 1)
-file(CONFIGURE OUTPUT "${GEN}/launcher_version.h" CONTENT "#define LCS_VERSION_TEXT \"${LCS_VERSION}\"\n")
+if(NOT LCS_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+    message(FATAL_ERROR "VERSION must start with major.minor.patch")
+endif()
+file(CONFIGURE OUTPUT "${GEN}/launcher_version.h" CONTENT "#define LCS_VERSION_TEXT \"${LCS_VERSION}\"
+#define LCS_VERSION_MAJOR ${CMAKE_MATCH_1}
+#define LCS_VERSION_MINOR ${CMAKE_MATCH_2}
+#define LCS_VERSION_PATCH ${CMAKE_MATCH_3}
+")
 if(NOT LCS_PORTABLE)
     set_target_properties(LCSLauncher PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${LCS_ROOT}")
 endif()

@@ -111,6 +111,8 @@ def listing():
 
 def game_running():
     """Any running program that is a build of the game (by its file: threads rename the process)."""
+    if tc.IS_WINDOWS:
+        return tc.windows_game_open()
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             exe = os.readlink("/proc/%s/exe" % pid)

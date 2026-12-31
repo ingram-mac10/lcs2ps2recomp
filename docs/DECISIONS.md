@@ -168,3 +168,13 @@ The libraries are inside, so a first build needs the internet only for the distr
 in and replaces seven functions that are new in glibc or have a new version (`launcher/platform/linux/old_glibc.c`): it needs glibc 2.35 instead of 2.38, without an
 old system to build it on. The game itself is built on the player's PC and has no such limit. Saves stay in the install folder, next
 to the game, so that `play.sh` and the tools there work as in a clone.
+
+## Windows (2026-12-31)
+
+The reference's Windows parts were left out at first and are back: Direct3D 11 for the game and the launcher, DirectWrite, crash
+log, llvm-mingw as the compiler. The game's own drawing code speaks to `src/rhi/rhi.h` only, so the trainer, free camera, widescreen
+HUD, direct drawing and the F2 menu needed nothing for Direct3D 11. New work: the billboard's picture in the launcher, the list
+of graphics cards, key positions instead of key names, the lock on `lcs.ini` (a named mutex), the update over an older zip.
+
+The launcher is made on Linux with the same llvm-mingw version that builds the game on the player's PC. The compiler is not in the
+zip: it is 190 MB, and only the first build needs it.

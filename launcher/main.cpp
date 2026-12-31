@@ -422,7 +422,11 @@ namespace
         }
         // Linux: a hidden run draws offscreen - presenting to a window that is never shown can block forever (Wayland's
         // FIFO waits for a frame callback that never comes)
+#ifdef _WIN32
+        void *target = shots ? nullptr : platform::nativeHandle(); // presents to its hidden window too
+#else
         void *target = shots || hidden ? nullptr : platform::nativeHandle();
+#endif
         if (!render::rendererInit(target, platform::window.width,
                                   platform::window.height, error) ||
             !render::fontsInit(error))

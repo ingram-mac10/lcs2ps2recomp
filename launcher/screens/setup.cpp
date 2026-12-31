@@ -237,7 +237,7 @@ namespace screens
             {
                 if (needCompiler)
                 {
-                    // the command in a terminal, where the player sees it and types their password; or the desktop's prompt
+                    // (Linux; on Windows the build brings its own compiler) the command in a terminal, where the player sees it and types their password; or the desktop's prompt
                     if (footerButton(footer, "Install in a terminal", ButtonStyle::Primary, theme::icon::kCode, !app.busy()))
                         launcher::openTerminal(c["command"].str());
                     if (footerButton(footer, "Install here", ButtonStyle::Secondary, theme::icon::kDownload, !app.busy()))
@@ -251,7 +251,9 @@ namespace screens
             }
             float y = body.y;
             y = header({body.x, y, body.w, 0}, "STEP 3 OF 4", theme::kAccent, "Build tools",
-                       "The game is compiled on your PC with clang and your distribution's packages.");
+                       launcher::os::kWindows ? "The game is compiled on your PC. What that needs is downloaded by the first build into this "
+                                                "folder (about 270 MB, once); nothing is installed."
+                                              : "The game is compiled on your PC with clang and your distribution's packages.");
             if (!app.doctorDone)
             {
                 checking(body, y);

@@ -10,13 +10,19 @@ else()
     set(_lcs_vulkan_default ON)
 endif()
 option(LCS_RHI_VULKAN "Build the Vulkan RHI backend" ${_lcs_vulkan_default})
-# lcs-recomp is Linux only: the D3D11 and Metal backends were left out
-set(LCS_RHI_D3D11 OFF CACHE INTERNAL "")
+set(LCS_RHI_D3D11 ${WIN32} CACHE INTERNAL "")
+# the Metal backend was left out: there is no macOS version
 set(LCS_RHI_METAL OFF CACHE INTERNAL "")
 
 add_library(lcs_rhi STATIC rhi.cpp null/rhi_null.cpp)
 target_include_directories(lcs_rhi PUBLIC "${CMAKE_SOURCE_DIR}/src" PRIVATE "${LCS_IMGUI_BACKENDS_DIR}")
 target_link_libraries(lcs_rhi PUBLIC imgui)
+
+if(LCS_RHI_D3D11)
+    target_sources(lcs_rhi PRIVATE d3d11/rhi_d3d11.cpp "${LCS_IMGUI_BACKENDS_DIR}/imgui_impl_dx11.cpp")
+    target_compile_definitions(lcs_rhi PUBLIC LCS_HAVE_D3D11=1)
+    target_link_libraries(lcs_rhi PRIVATE d3d11 dxgi d3dcompiler dxguid)
+endif()
 
 if(LCS_RHI_VULKAN)
     # Headers, loader (volk: no link against libvulkan, no SDK needed) and allocator, all from source

@@ -6,7 +6,7 @@ contains the code below, changed as stated. Each project's own copyright and lic
 ## gta-vcs-recomp (GPL-3.0)
 
 <https://github.com/gothamor/gta-vcs-recomp>, by gothamor and contributors. Copied at commit
-`826fa832596f946563b9fd7c8beee5d32df2a5c4` and **modified from 2026-12-27 on** for this game and for Linux only:
+`826fa832596f946563b9fd7c8beee5d32df2a5c4` and **modified from 2026-12-27 on** for this game:
 
 - 2026-12-27: the parts that only serve the other game, Windows or macOS left out; disc check, analysis and recompile scripts
   for this disc; every address, offset and code hash found anew
@@ -14,19 +14,20 @@ contains the code below, changed as stated. Each project's own copyright and lic
   began with `vcs` begin with `lcs` (version 0.1.0)
 - 2026-12-29: another picture on the launcher's billboard
 - 2026-12-30: AppImage, with its files installed and its tools fitted to this project (version 0.1.1)
+- 2026-12-31: its Windows parts brought back and fitted to this game and launcher (version 0.1.2)
 
 The reasons are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 What comes from it, in whole or in part:
 
-- `src/`: the renderer, Vulkan backend, SDL3 platform layer, settings and their menu, movies, sound, disc reader, crash
+- `src/`: the renderer, Vulkan and Direct3D 11 backends, SDL3 platform layer, settings and their menu, movies, sound, disc reader, crash
   handler, profiler, `main.cpp`
 - `src/game/`: `lcs_aim`, `lcs_carcam`, `lcs_display`, `lcs_freecam`, `lcs_frontend`, `lcs_hle_world`, `lcs_hud`, `lcs_input`,
   `lcs_movie`, `lcs_script`, `lcs_trainer`, `lcs_volume`, `lcs_vu0_native`, `lcs_vu_clipper`, `lcs_vu_math`; the kinds of fault and the scaling in
   `lcs_step_timing`. Functions, addresses and offsets were found anew in this game
 - `src/ui/trainer_menu`: the look and the way it is used; the entries are for this game
 - `src/debug/memory_commands.cpp`: after its `src/debug/rig.cpp`
-- `launcher/`: its launcher, reduced to Linux
+- `launcher/`: its launcher, for Linux and Windows
 - `tools/`: most scripts, `release.py` and `install_files.py` (its `update.py`) among them; `tools/iso9660.py` is the reader from its `tools/vcs_disc.py`
 - `CMakeLists.txt` files, `docs/PS2RECOMP_PATCHES.md`, the default controls in `docs/CONTROLS.md`
 - the changes to PS2Recomp marked `[gta-recomp]` (below)
@@ -62,3 +63,5 @@ at the top of the file.
 
 SDL (zlib), Dear ImGui (MIT), volk (MIT), Vulkan-Headers (Apache-2.0 / MIT), Vulkan Memory Allocator (MIT). Their licence
 files come with them, in `.tools/deps`. The AppImage carries them, and its own runtime (MIT): `THIRD_PARTY_LICENSES.txt` in it.
+The Windows zip carries SDL and Dear ImGui, Python (PSF licence) and, inside the launcher, llvm-mingw's runtime libraries: the same
+file in it.

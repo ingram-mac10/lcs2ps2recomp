@@ -190,6 +190,85 @@ def find_iso(given=None):
          "no_disc")
 
 
+# ---- the installed game ------------------------------------------------------------------------------------------
+PLAY = os.path.join(ROOT, "play")
+
+
+def played(name="lcs"):
+    """play/lcs, play/lcs.previous... (.exe on Windows)."""
+    return exe(os.path.join(PLAY, name))
+
+
+def windows_game_open():
+    """Windows: is a game from play/ running? A running program's file can't be opened for writing. Tried for a second, as a
+    virus scanner holds a new file for a moment."""
+    for path in (played(), played("lcs.previous")):
+        for attempt in range(5):
+            if not os.path.isfile(path):
+                break
+            try:
+                with open(path, "r+b"):
+                    break
+            except PermissionError:
+                time.sleep(0.2)
+        else:
+            return True
+    return False
+
+
+# ---- a newer release extracted over an older one ----------------------------------------------------------------
+RELEASE = os.path.join(ROOT, "RELEASE.json")  # a release's list of its files (tools/release.py)
+RELEASE_SEEN = os.path.join(BUILD, "release_seen.json")  # {"release": its SHA-1, "files": {file: SHA-1}} of the last build
+RELEASE_KEEP = ("build/", "generated/", "play/", "userdata/", "backups/", "python/")
+
+
+def _sha1(path):
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
+def _release_seen():
+    try:
+        with open(RELEASE_SEEN, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def release_changed():
+    """The files here are another release's than the last build's."""
+    seen = _release_seen()
+    return IS_WINDOWS and bool(seen) and os.path.isfile(RELEASE) and seen.get("release") != _sha1(RELEASE)
+
+
+def take_release():
+    """A release's files carry its date, older than what an earlier build made: Ninja would not see that they changed. So
+    the files that differ from the last build's are dated now, and those the new release no longer has are removed."""
+    if not IS_WINDOWS or not os.path.isfile(RELEASE):  # the AppImage: tools/install_files.py
+        return
+    seen, release = _release_seen(), _sha1(RELEASE)
+    if seen.get("release") == release:
+        return
+    with open(RELEASE, encoding="utf-8") as f:
+        names = [n for n in json.load(f)["files"] if not n.startswith(RELEASE_KEEP)]
+    files = {n: _sha1(os.path.join(ROOT, n)) for n in names if os.path.isfile(os.path.join(ROOT, n))}
+    if seen:
+        old = seen["files"]
+        changed = [n for n in files if old.get(n) != files[n]]
+        for n in changed:
+            os.utime(os.path.join(ROOT, n), None)
+        gone = [os.path.normpath(os.path.join(ROOT, n)) for n in old if n not in names and not n.startswith(RELEASE_KEEP)]
+        gone = [p for p in gone if p.startswith(ROOT + os.sep) and os.path.isfile(p)]
+        for path in gone:
+            os.remove(path)
+        print("[build] another release's files: %d changed, %d removed" % (len(changed), len(gone)))
+    os.makedirs(BUILD, exist_ok=True)
+    with open(RELEASE_SEEN + ".new", "w", encoding="utf-8") as f:
+        json.dump({"release": release, "files": files}, f)
+    os.replace(RELEASE_SEEN + ".new", RELEASE_SEEN)
+
+
 # ---- the source's identity --------------------------------------------------------------------------------------
 def source_version():
     """VERSION (a release's number) and the git commit when this is a clone: {"version": "0.1.0", "commit": "abc..."}

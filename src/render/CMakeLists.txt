@@ -28,6 +28,9 @@ function(lcs_shader source entry profile name header)
         if(LCS_DXBC_CHECK_FXC)
             set(check --check-fxc "${LCS_DXBC_CHECK_FXC}")
         endif()
+        if(CMAKE_CROSSCOMPILING)
+            set(check --placeholder)
+        endif()
         add_custom_command(
             OUTPUT "${out}"
             COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_SOURCE_DIR}/tools/hlsl_dxbc.py" --profile ${profile}
